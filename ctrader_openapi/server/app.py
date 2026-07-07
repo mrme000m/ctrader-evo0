@@ -142,6 +142,7 @@ def create_app(
 
     # REST routes.
     app.router.add_get("/", rest.index)
+    app.router.add_get("/account/{account_id:\\d+}", rest.account_page)
     app.router.add_get("/health", rest.health)
     app.router.add_get("/metrics", rest.metrics)
     app.router.add_get("/api/connect", rest.api_connect)

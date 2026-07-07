@@ -159,6 +159,7 @@ function renderAccounts() {
           <div class="account-broker">${broker}${cur ? ' · ' + cur : ''}${lev ? ' · ' + lev : ''}</div>
         </div>
         <div style="display:flex;align-items:center;gap:3px;">${typeBadge}
+          <a href="/account/${a.accountId}${a.live ? '?live=1' : ''}" class="btn btn-xs btn-accent btn-view" title="Live Monitor" onclick="event.stopPropagation()">◉</a>
           <button class="btn btn-danger btn-xs btn-remove" data-id="${a.accountId}" title="Remove">✕</button>
         </div>
       </div>`;

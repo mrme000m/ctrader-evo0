@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>cTrader — Account Monitor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/account.css">
+</head>
+<body>
+<div class="account-console">
+
+  <!-- Overlays -->
+  <div class="scanlines"></div>
+  <div class="grid-pattern"></div>
+
+  <!-- ── Header ─────────────────────────────────────────────────────── -->
+  <header class="hdr">
+    <div class="hdr-logo">
+      <a href="/" class="hdr-back" title="Back to Debug Console">←</a>
+      <span class="logo-icon">◈</span>
+      <span class="logo-text">cTrader<span class="logo-dim">.live</span></span>
+    </div>
+    <div class="hdr-divider"></div>
+    <div class="hdr-acct" id="hdr-acct-info">
+      <span class="acct-id mono" id="hdr-acct-id">#---</span>
+      <span class="acct-broker" id="hdr-acct-broker">Loading...</span>
+      <span class="badge badge-demo" id="hdr-acct-env">--</span>
+    </div>
+    <div class="hdr-divider"></div>
+
+    <!-- Live gauges -->
+    <div class="hdr-gauges">
+      <div class="gauge" id="gauge-balance">
+        <span class="gauge-label">BAL</span>
+        <span class="gauge-value" id="gv-balance">--</span>
+      </div>
+      <div class="gauge" id="gauge-equity">
+        <span class="gauge-label">EQ</span>
+        <span class="gauge-value" id="gv-equity">--</span>
+      </div>
+      <div class="gauge gauge-pnl" id="gauge-pnl">
+        <span class="gauge-label">P&L</span>
+        <span class="gauge-value" id="gv-pnl">--</span>
+      </div>
+    </div>
+
+    <div class="hdr-divider"></div>
+    <div class="diag-bar">
+      <div class="diag-item" id="diag-ws">
+        <span class="diag-dot" id="dot-ws"></span>
+        <span class="diag-label">WS</span>
+      </div>
+      <div class="diag-item" id="diag-api">
+        <span class="diag-dot" id="dot-api"></span>
+        <span class="diag-label">API</span>
+      </div>
+    </div>
+    <div class="hdr-divider"></div>
+    <div class="hdr-clock mono" id="hdr-clock">00:00:00</div>
+  </header>
+
+  <!-- ── Spot Ticker ──────────────────────────────────────────────── -->
+  <div class="ticker-strip" id="ticker-strip">
+    <div class="ticker-label">SPOT</div>
+    <div class="ticker-feed" id="ticker-feed">
+      <span class="ticker-empty">Waiting for spot data...</span>
+    </div>
+  </div>
+
+  <!-- ── Main ───────────────────────────────────────────────────────── -->
+  <main class="acct-main">
+
+    <!-- Instrument Cluster -->
+    <div class="instruments" id="instruments">
+      <div class="inst-tile" id="inst-balance">
+        <div class="inst-label">Balance</div>
+        <div class="inst-value mono" id="inst-balance-val">--</div>
+        <div class="inst-currency" id="inst-currency">--</div>
+      </div>
+      <div class="inst-tile" id="inst-equity">
+        <div class="inst-label">Equity</div>
+        <div class="inst-value mono" id="inst-equity-val">--</div>
+        <div class="inst-sub" id="inst-margin-used">Margin: --</div>
+      </div>
+      <div class="inst-tile inst-tile-pnl" id="inst-pnl">
+        <div class="inst-label">Unrealized P&L</div>
+        <div class="inst-value mono" id="inst-pnl-val">--</div>
+        <div class="inst-sub" id="inst-pnl-count">0 positions</div>
+      </div>
+      <div class="inst-tile" id="inst-leverage">
+        <div class="inst-label">Leverage</div>
+        <div class="inst-value mono" id="inst-lev-val">--</div>
+        <div class="inst-sub" id="inst-broker-name">--</div>
+      </div>
+    </div>
+
+    <!-- Two column: Positions + Orders -->
+    <div class="data-columns">
+
+      <!-- Positions -->
+      <div class="data-card" id="card-positions">
+        <div class="card-header">
+          <span class="card-title">
+            <span class="card-dot card-dot-live"></span>
+            OPEN POSITIONS
+          </span>
+          <span class="card-count mono" id="pos-count">0</span>
+        </div>
+        <div class="card-body">
+          <div class="data-table-wrap">
+            <table class="data-table data-table-live" id="tbl-positions">
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>Side</th>
+                  <th>Volume</th>
+                  <th>Open</th>
+                  <th>SL</th>
+                  <th>TP</th>
+                  <th>Swap</th>
+                  <th>Margin</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-positions">
+                <tr class="empty-row"><td colspan="8" class="empty-cell">No open positions</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pending Orders -->
+      <div class="data-card" id="card-pending">
+        <div class="card-header">
+          <span class="card-title">
+            <span class="card-dot card-dot-amber"></span>
+            PENDING ORDERS
+          </span>
+          <span class="card-count mono" id="pend-count">0</span>
+        </div>
+        <div class="card-body">
+          <div class="data-table-wrap">
+            <table class="data-table data-table-live" id="tbl-pending">
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>Side</th>
+                  <th>Type</th>
+                  <th>Volume</th>
+                  <th>Limit</th>
+                  <th>Stop</th>
+                  <th>SL</th>
+                  <th>TP</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-pending">
+                <tr class="empty-row"><td colspan="8" class="empty-cell">No pending orders</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Two column: Deals + Events -->
+    <div class="data-columns">
+
+      <!-- Recent Deals -->
+      <div class="data-card" id="card-deals">
+        <div class="card-header">
+          <span class="card-title">
+            <span class="card-dot card-dot-cyan"></span>
+            RECENT DEALS
+          </span>
+          <span class="card-count mono" id="deals-count">0</span>
+        </div>
+        <div class="card-body">
+          <div class="data-table-wrap">
+            <table class="data-table data-table-live" id="tbl-deals">
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>Side</th>
+                  <th>Volume</th>
+                  <th>Price</th>
+                  <th>Comm</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-deals">
+                <tr class="empty-row"><td colspan="6" class="empty-cell">No recent deals</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Event Feed -->
+      <div class="data-card" id="card-events">
+        <div class="card-header">
+          <span class="card-title">
+            <span class="card-dot card-dot-green pulse"></span>
+            LIVE EVENTS
+          </span>
+          <div class="card-controls">
+            <select class="cfg-input cfg-xs" id="evt-filter">
+              <option value="">ALL</option>
+              <option value="EXECUTION">EXEC</option>
+              <option value="SPOT">SPOT</option>
+              <option value="TRADER_UPDATE">UPDATE</option>
+              <option value="ORDER_ERROR">ERROR</option>
+              <option value="MARGIN">MARGIN</option>
+            </select>
+            <button class="btn btn-xs btn-muted" id="btn-clear-events">CLEAR</button>
+            <span class="card-count mono" id="evt-count">0</span>
+          </div>
+        </div>
+        <div class="event-log" id="event-log">
+          <div class="event-empty">Waiting for events...</div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Last Updated -->
+    <div class="last-updated">
+      <span class="last-label">Last snapshot</span>
+      <span class="last-time mono" id="last-updated">--</span>
+      <button class="btn btn-xs btn-muted" id="btn-refresh">↻ Refresh</button>
+    </div>
+
+  </main>
+
+</div>
+
+<!-- Toast container -->
+<div class="toast-container" id="toast-container"></div>
+
+<script src="/static/account.js" defer></script>
+</body>
+</html>

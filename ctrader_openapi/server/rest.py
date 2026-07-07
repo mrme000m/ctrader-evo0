@@ -28,8 +28,11 @@ from ctrader_openapi.server.webui import _template_path
 
 logger = logging.getLogger(__name__)
 
-_HTML_PATH = _template_path() / "index.html"
+_TEMPLATE_DIR = _template_path()
+_HTML_PATH = _TEMPLATE_DIR / "index.html"
+_ACCOUNT_HTML_PATH = _TEMPLATE_DIR / "account.html"
 HTML_TEMPLATE = _HTML_PATH.read_text() if _HTML_PATH.exists() else "<h1>cTrader Dashboard</h1>"
+ACCOUNT_HTML_TEMPLATE = _ACCOUNT_HTML_PATH.read_text() if _ACCOUNT_HTML_PATH.exists() else "<h1>Account Monitor</h1>"
 
 
 # ── Request accessors ────────────────────────────────────────────────────────
@@ -101,6 +104,11 @@ async def _ensure_conn(manager: MultiAccountSessionManager, is_live: bool) -> No
 
 async def index(request: web.Request) -> web.Response:
     return web.Response(text=HTML_TEMPLATE, content_type="text/html")
+
+
+async def account_page(request: web.Request) -> web.Response:
+    """Serve the per-account live monitor page."""
+    return web.Response(text=ACCOUNT_HTML_TEMPLATE, content_type="text/html")
 
 
 # ── OAuth routes (now delegated to OAuthController) ──────────────────────────
@@ -778,6 +786,7 @@ __all__ = [
     "health",
     "metrics",
     "index",
+    "account_page",
     "api_connect",
     "callback",
     "api_status",
