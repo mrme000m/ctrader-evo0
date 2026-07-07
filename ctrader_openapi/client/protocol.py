@@ -1,12 +1,24 @@
-"""Protocol layer: request/response correlation, heartbeat, dispatch.
+"""Protocol layer: request/response correlation, heartbeat, two-stage auth.
 
-This module wraps the raw ``ctrader_open_api`` protobuf SDK.  It:
+Wraps the raw ``ctrader_open_api`` protobuf SDK:
 
 * Builds the outer ``ProtoMessage`` envelope around domain payloads.
 * Correlates requests and responses via ``clientMsgId``.
 * Fans out server-pushed events to type-registered handlers.
 * Sends periodic heartbeats to keep the connection alive.
 * Detects ``ProtoOAErrorRes`` and raises typed exceptions.
+
+Auth on a TCP connection is a two-stage process:
+
+1. **Application auth** — ``ProtoOAApplicationAuthReq`` with client_id/client_secret.
+   Identifies the app to the cTrader server.  Does NOT involve the access_token.
+
+2. **Account auth** — ``ProtoOAAccountAuthReq`` with account_id + access_token.
+   The access_token here is the cTrader Open API token from ``openapi.ctrader.com/apps/token``
+   (NOT a Spotware Connect token).  Authorizes a specific trading account on the connection.
+
+Both stages happen on the same TCP connection to ``demo.ctraderapi.com:5035``
+or ``live.ctraderapi.com:5035``.
 """
 
 from __future__ import annotations
@@ -225,7 +237,7 @@ class CTraderProtocolClient:
         return await asyncio.wait_for(fut, timeout=timeout)
 
     async def authenticate_app(self, timeout: float = REQUEST_TIMEOUT_SECONDS) -> Any:
-        """Authenticate the application on this connection."""
+        """Stage 1: authenticate the application (client_id + client_secret)."""
         req = ProtoOAApplicationAuthReq()
         req.clientId = self._client_id
         req.clientSecret = self._client_secret
@@ -240,7 +252,11 @@ class CTraderProtocolClient:
         return await self.send_wait(req, timeout=timeout)
 
     async def authorize_account(self, account_id: int, access_token: str, timeout: float = REQUEST_TIMEOUT_SECONDS) -> Any:
-        """Authorize a single trading account on this connection."""
+        """Stage 2: authorize a trading account (account_id + access_token).
+
+        The access_token MUST be a cTrader Open API token from
+        ``https://openapi.ctrader.com/apps/token`` — NOT a Spotware token.
+        """
         req = ProtoOAAccountAuthReq()
         req.ctidTraderAccountId = account_id
         req.accessToken = access_token
@@ -254,11 +270,10 @@ class CTraderProtocolClient:
         req.ctidTraderAccountId = account_id
         return await self.send_wait(req, timeout=timeout)
 
-    async def reconcile(self, account_id: int, timeout: float = REQUEST_TIMEOUT_SECONDS, return_protection_orders: bool = False) -> Any:
+    async def reconcile(self, account_id: int, timeout: float = REQUEST_TIMEOUT_SECONDS) -> Any:
         """Request a snapshot of open positions and pending orders."""
         req = ProtoOAReconcileReq()
         req.ctidTraderAccountId = account_id
-        req.returnProtectionOrders = return_protection_orders
         return await self.send_wait(req, timeout=timeout)
 
     async def refresh_token(self, refresh_token: str, timeout: float = REQUEST_TIMEOUT_SECONDS) -> Any:

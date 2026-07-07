@@ -1,4 +1,13 @@
-"""OAuth 2.0 token persistence, loading, and automatic refresh.
+"""cTrader Open API OAuth 2.0 token persistence, loading, and automatic refresh.
+
+IMPORTANT: These are cTrader Open API protobuf-level access tokens
+(exchanged from ``https://openapi.ctrader.com/apps/token``).  They are
+consumed by ``ProtoOAAccountAuthReq.accessToken`` over the TCP protocol.
+
+These are NOT Spotware Connect REST tokens.  Do not validate them against
+``api.spotware.com/connect/profile`` — that endpoint uses a different token
+system and will reject valid cTrader Open API tokens outside the initial
+OAuth exchange window.
 
 The cTrader token endpoint returns long-lived access tokens (~30 days) and a
 refresh token.  This module stores tokens securely on disk as JSON and can run
@@ -20,6 +29,7 @@ from ctrader_openapi.common.models import TokenData
 
 logger = logging.getLogger(__name__)
 
+# cTrader Open API OAuth token endpoint — NOT a Spotware endpoint.
 TOKEN_URL = "https://openapi.ctrader.com/apps/token"
 
 
@@ -113,9 +123,9 @@ class TokenManager:
     async def refresh(self) -> TokenData:
         """Refresh the access token using the stored refresh token.
 
-        Per the cTrader docs the refresh is a **POST** request with query
-        parameters (not form-encoded body).  The previous token pair is
-        invalidated server-side on success, so callers should persist the
+        POSTs to ``https://openapi.ctrader.com/apps/token`` (the cTrader Open
+        API OAuth endpoint, NOT a Spotware endpoint).  On success the previous
+        token pair is invalidated server-side, so callers should persist the
         new tokens immediately and propagate them to every account record
         sharing the original token.
         """

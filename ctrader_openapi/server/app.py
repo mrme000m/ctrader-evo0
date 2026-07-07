@@ -102,6 +102,16 @@ def create_app(
     app.router.add_post("/api/connect-all", rest.api_connect_all)
     app.router.add_post("/api/trade", rest.api_trade)
     app.router.add_post("/api/subscribe-spots", rest.api_subscribe_spots)
+    app.router.add_post("/api/historical-bars", rest.api_historical_bars)
+    app.router.add_post("/api/historical-ticks", rest.api_historical_ticks)
+    app.router.add_post("/api/cash-flow", rest.api_cash_flow)
+    app.router.add_post("/api/symbol-categories", rest.api_symbol_categories)
+    app.router.add_post("/api/assets", rest.api_assets)
+    app.router.add_post("/api/expected-margin", rest.api_expected_margin)
+    app.router.add_post("/api/unrealized-pnl", rest.api_unrealized_pnl)
+    app.router.add_post("/api/margin-calls", rest.api_margin_calls)
+    app.router.add_post("/api/deal-list", rest.api_deal_list)
+    app.router.add_post("/api/order-list", rest.api_order_list)
     app.router.add_get("/ws/events", ws_gateway.handle)
 
     # Background lifecycle.

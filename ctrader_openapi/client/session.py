@@ -3,6 +3,15 @@
 For applications that only need one account, :class:`CTraderSession` wires
 transport, protocol, token refresh, market data, and execution together in a
 single high-level object.
+
+Auth flow (all over TCP to ``ctraderapi.com:5035``):
+
+1. ``authenticate_app()`` — client_id + client_secret (app identity)
+2. ``authorize_account()`` — account_id + access_token (trading access)
+   The access_token is a cTrader Open API token from
+   ``https://openapi.ctrader.com/apps/token``.
+3. ``reconcile()`` — fetch open positions and orders
+4. ``load_symbols()`` — populate the symbol cache
 """
 
 from __future__ import annotations

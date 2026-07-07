@@ -7,10 +7,12 @@ TLS/WebSocket connection per environment** (demo or live).
 Architecture
 ------------
 * One ``MultiAccountConnection`` per environment (demo/live).
-* Each connection authenticates the application once with
-  ``ProtoOAApplicationAuthReq``.
-* Every authorized account is added with ``ProtoOAAccountAuthReq`` on the same
-  socket.
+* Each connection authenticates the application once via TCP with
+  ``ProtoOAApplicationAuthReq`` (client_id + client_secret).
+* Every authorized account is added with ``ProtoOAAccountAuthReq``
+  (account_id + access_token) on the same socket.
+  The access_token is a **cTrader Open API token** from
+  ``https://openapi.ctrader.com/apps/token`` — NOT a Spotware Connect token.
 * All requests, responses, and events carry ``ctidTraderAccountId`` so a single
   consumer can safely demux a mixed account stream.
 * ``MultiAccountSessionManager`` owns both environment connections and routes
@@ -206,10 +208,10 @@ class MultiAccountConnection:
         return await self._market_data.get_symbol_category_list(account_id)
 
     async def get_symbols_for_conversion(
-        self, account_id: int, symbol_id: int
+        self, account_id: int, first_asset_id: int, last_asset_id: int
     ) -> Any:
         return await self._market_data.get_symbols_for_conversion(
-            account_id, symbol_id
+            account_id, first_asset_id, last_asset_id
         )
 
     # ── Trading ────────────────────────────────────────────────────────────────
@@ -314,6 +316,13 @@ class MultiAccountConnection:
     # ── Internal auth / reconnect ──────────────────────────────────────────────
 
     async def _authorize_account(self, account_id: int) -> bool:
+        """Authorize a trading account on the shared TCP connection.
+
+        Uses the cTrader Open API access_token stored in the account record
+        (from ``https://openapi.ctrader.com/apps/token``) via
+        ``ProtoOAAccountAuthReq``.  On success, loads symbols and reconciles
+        positions.
+        """
         record = self._accounts.get(account_id)
         if not record:
             return False

@@ -192,10 +192,16 @@ class CTraderHub:
         return await conn.get_symbol_category_list(account_id)
 
     async def get_symbols_for_conversion(
-        self, account_id: int, symbol_id: int, is_live: bool = False
+        self,
+        account_id: int,
+        first_asset_id: int,
+        last_asset_id: int,
+        is_live: bool = False,
     ):
         conn = self._manager.get_connection(is_live)
-        return await conn.get_symbols_for_conversion(account_id, symbol_id)
+        return await conn.get_symbols_for_conversion(
+            account_id, first_asset_id, last_asset_id
+        )
 
     async def get_cash_flow_history(
         self, account_id: int, from_timestamp: int, to_timestamp: int, is_live: bool = False
@@ -236,6 +242,18 @@ class CTraderHub:
     ):
         conn = self._manager.get_connection(is_live)
         return await conn.get_dynamic_leverage_by_id(account_id, leverage_id)
+
+    async def get_unrealized_pnl(self, account_id: int, is_live: bool = False):
+        """Fetch unrealized PnL for an account."""
+        conn = self._manager.get_connection(is_live)
+        return await conn.execution.get_unrealized_pnl(account_id)
+
+    async def get_expected_margin(
+        self, account_id: int, symbol_id: int, volume_lots: float, is_live: bool = False
+    ):
+        """Calculate expected margin for a potential order."""
+        conn = self._manager.get_connection(is_live)
+        return await conn.execution.get_expected_margin(account_id, symbol_id, volume_lots)
 
     async def get_ctid_profile_by_token(self, access_token: str):
         """cTID profile is environment-agnostic; route via demo connection."""

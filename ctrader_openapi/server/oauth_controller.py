@@ -55,8 +55,14 @@ class OAuthController:
     async def exchange_code(self, code: str) -> dict[str, Any]:
         """Exchange an authorization code for access/refresh tokens.
 
-        Per the cTrader docs the code exchange is a **GET** request with
-        query parameters.  Returns the raw JSON body from the token endpoint.
+        GET ``https://openapi.ctrader.com/apps/token`` (cTrader OAuth endpoint).
+        The returned access_token is a cTrader Open API token that can be used
+        for BOTH:
+
+        * Protobuf TCP auth (``ProtoOAAccountAuthReq.accessToken``)
+        * Spotware Connect REST (profile + account discovery — but only during
+          the OAuth window; these endpoints may reject the token later).
+
         Raises ``RuntimeError`` on HTTP >= 400 or missing ``accessToken``.
         """
         body = await _http_get(
@@ -92,10 +98,20 @@ class OAuthController:
     # ── Convenience: full callback handler ───────────────────────────────────
 
     async def handle_callback(self, code: str, state: str | None, error: str | None) -> dict[str, Any]:
-        """Run the complete callback pipeline and return structured metadata.
+        """Run the complete OAuth callback pipeline.
+
+        1. Exchange authorization code → access_token + refresh_token
+           (from ``https://openapi.ctrader.com/apps/token``)
+        2. Fetch cTID profile (Spotware REST — only works right after OAuth)
+        3. Discover trading accounts (Spotware REST — same constraint)
+
+        The access_token returned is for cTrader Open API protobuf TCP auth.
+        Account discovery via Spotware REST is a one-time convenience that
+        happens during this callback; DO NOT reuse ``api.spotware.com`` for
+        ongoing token validation.
 
         Returns a dict with keys:
-        - ``access_token``
+        - ``access_token`` — cTrader Open API token (for TCP protobuf auth)
         - ``refresh_token``
         - ``expires_at``
         - ``profile`` (dict or None)
@@ -171,6 +187,17 @@ async def _http_get(url: str, params: dict[str, Any]) -> dict[str, Any]:
 async def _spotware_get(
     url: str, access_token: str
 ) -> dict[str, Any] | None:
+    """GET a Spotware Connect REST endpoint with ``?access_token=...``.
+
+    WARNING: This is ONLY guaranteed to work during the OAuth callback
+    window (immediately after exchanging the authorization code).  The
+    same access_token used for cTrader TCP protobuf auth may be rejected
+    by Spotware REST endpoints once the OAuth session completes.
+
+    Do NOT use this for ongoing token validation — the correct approach
+    is checking ``expires_at`` locally and refreshing via
+    ``https://openapi.ctrader.com/apps/token``.
+    """
     try:
         async with aiohttp.ClientSession() as session:
             full = f"{url}?access_token={access_token}"

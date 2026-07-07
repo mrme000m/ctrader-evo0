@@ -1,0 +1,1 @@
+"""ctrader-openapi test suite."""

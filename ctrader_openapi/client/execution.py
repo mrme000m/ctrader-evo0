@@ -24,6 +24,7 @@ from ctrader_openapi.client.messages import (
     ProtoOADealListByPositionIdReq,
     ProtoOADealOffsetListReq,
     ProtoOAExpectedMarginReq,
+    ProtoOAGetCtidProfileByTokenReq,
     ProtoOAGetDynamicLeverageByIDReq,
     ProtoOAGetPositionUnrealizedPnLReq,
     ProtoOAMarginCallListReq,
@@ -351,7 +352,13 @@ class ExecutionManager:
         return await self._proto.send_wait(msg)
 
     async def get_ctid_profile_by_token(self, access_token: str) -> Any:
-        """Fetch cTID profile information using an access token."""
+        """Fetch cTID profile via protobuf over TCP (NOT Spotware REST).
+
+        Uses ``ProtoOAGetCtidProfileByTokenReq`` on the established TCP
+        connection.  The access_token is a cTrader Open API token.
+        For REST-based profile lookup during OAuth, see
+        :meth:`ctrader_openapi.server.oauth_controller.OAuthController.fetch_profile`.
+        """
         await self._non_hist_limiter.acquire()
         msg = ProtoOAGetCtidProfileByTokenReq()
         msg.accessToken = access_token

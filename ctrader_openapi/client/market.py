@@ -63,6 +63,8 @@ class MarketDataManager:
         self._subscribed_depth: dict[int, set[int]] = {}
         self._last_ticks: dict[int, SpotTick] = {}
         self._tick_store = tick_store or NoOpTickStore()
+        self._persist_tasks: set[asyncio.Task] = set()
+        self._max_persist_tasks = 100
 
         # Register protobuf event handlers unless the caller (e.g. a connection
         # orchestrator) wants to wire them itself to avoid duplicate dispatch.
@@ -343,17 +345,22 @@ class MarketDataManager:
     def _parse_tick_data_res(
         self, res: ProtoOAGetTickDataRes, symbol_id: int, account_id: int
     ) -> list[SpotTick]:
-        """Convert a ``ProtoOAGetTickDataRes`` into domain :class:`SpotTick` objects."""
+        """Convert a ``ProtoOAGetTickDataRes`` into domain :class:`SpotTick` objects.
+
+        ``ProtoOATickData`` stores tick prices in a single ``tick`` integer field
+        (matching the spot-event encoding) plus a ``timestamp``.
+        """
         ticks: list[SpotTick] = []
         name = self._name(symbol_id)
         digits = self._digits(symbol_id)
         for td in getattr(res, "tickData", []):
+            price = price_from_relative(getattr(td, "tick", 0), digits)
             ticks.append(
                 SpotTick(
                     symbol_id=symbol_id,
                     symbol_name=name,
-                    bid=price_from_relative(getattr(td, "bid", 0), digits),
-                    ask=price_from_relative(getattr(td, "ask", 0), digits),
+                    bid=price,
+                    ask=price,
                     timestamp_ms=getattr(td, "timestamp", 0),
                     account_id=account_id,
                 )
@@ -380,12 +387,23 @@ class MarketDataManager:
         req.ctidTraderAccountId = account_id
         return await (await self._proto.send(req))
 
-    async def get_symbols_for_conversion(self, account_id: int, symbol_id: int) -> Any:
-        """Fetch symbols that can be used for currency conversion related to a symbol."""
+    async def get_symbols_for_conversion(
+        self, account_id: int, first_asset_id: int, last_asset_id: int
+    ) -> Any:
+        """Fetch symbols that can be used for currency conversion between two assets.
+
+        Parameters
+        ----------
+        account_id:
+            The cTID trader account ID.
+        first_asset_id, last_asset_id:
+            Asset IDs (obtained from ``ProtoOAAssetListReq`` / ``get_asset_list``).
+        """
         req = ProtoOASymbolsForConversionReq()
         req.ctidTraderAccountId = account_id
-        req.symbolId = symbol_id
-        return await (await self._proto.send(req))
+        req.firstAssetId = first_asset_id
+        req.lastAssetId = last_asset_id
+        return await self._proto.send(req)
 
     # ── Event handlers ─────────────────────────────────────────────────────────
 
@@ -471,25 +489,38 @@ class MarketDataManager:
     def _persist(self, event: Any) -> None:
         """Persist market-data events asynchronously when a store is configured.
 
-        This is fire-and-forget so the event loop is not blocked by storage IO.
-        SQLite writes happen on the asyncio thread pool.
+        Uses a bounded set of background tasks to prevent memory explosion
+        under high-frequency tick streams.
         """
         if isinstance(self._tick_store, NoOpTickStore):
             return
 
-        async def _store() -> None:
+        # Prune completed tasks to keep the set bounded.
+        done = {t for t in self._persist_tasks if t.done()}
+        self._persist_tasks.difference_update(done)
+
+        if len(self._persist_tasks) >= self._max_persist_tasks:
+            logger.warning(
+                "Tick persistence backlog (%d tasks); dropping %s",
+                len(self._persist_tasks),
+                type(event).__name__,
+            )
+            return
+
+        async def _store(ev: Any) -> None:
             try:
-                if isinstance(event, SpotTick):
-                    await self._tick_store.store_tick(event)
-                elif isinstance(event, Bar):
-                    await self._tick_store.store_bar(event)
-                elif isinstance(event, DepthQuote):
-                    await self._tick_store.store_depth_quote(event)
+                if isinstance(ev, SpotTick):
+                    await self._tick_store.store_tick(ev)
+                elif isinstance(ev, Bar):
+                    await self._tick_store.store_bar(ev)
+                elif isinstance(ev, DepthQuote):
+                    await self._tick_store.store_depth_quote(ev)
             except Exception:
-                logger.exception("Tick store failed for %s", type(event).__name__)
+                logger.exception("Tick store failed for %s", type(ev).__name__)
 
         try:
-            asyncio.create_task(_store())
+            task = asyncio.create_task(_store(event))
+            self._persist_tasks.add(task)
         except Exception:
             logger.exception("Failed to schedule tick persistence")
 

@@ -1,24 +1,25 @@
-"""REST route handlers for the dashboard and trading API."""
+"""REST route handlers for the dashboard and trading API.
+
+This file contains **route handlers only**.  All web-based OAuth logic has
+been extracted to :mod:`ctrader_openapi.server.oauth_controller` and account
+snapshot logic lives in :mod:`ctrader_openapi.server.account_snapshot`.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import random
-import string
-import time
-import urllib.parse
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
-import aiohttp
 from aiohttp import web
 
 from ctrader_openapi.client.connection import MultiAccountSessionManager
-from ctrader_openapi.client.session import CTraderSession
+from ctrader_openapi.client.protocol import CTraderProtocolError
 from ctrader_openapi.server import accounts
+from ctrader_openapi.server.account_snapshot import fetch_account_snapshot
 from ctrader_openapi.server.config import ServerConfig
+from ctrader_openapi.server.oauth_controller import OAuthController
 from ctrader_openapi.server.webui import _template_path
 
 # Health and metrics endpoints have moved to ctrader_openapi.server.routes.health
@@ -29,6 +30,9 @@ logger = logging.getLogger(__name__)
 
 _HTML_PATH = _template_path() / "index.html"
 HTML_TEMPLATE = _HTML_PATH.read_text() if _HTML_PATH.exists() else "<h1>cTrader Dashboard</h1>"
+
+
+# ── Request accessors ────────────────────────────────────────────────────────
 
 
 def _server_cfg(request: web.Request) -> ServerConfig:
@@ -43,39 +47,14 @@ def _manager(request: web.Request) -> MultiAccountSessionManager:
     return request.app["manager"]
 
 
-# ── HTTP helpers ──────────────────────────────────────────────────────────────
-
-
-async def _http_post(url: str, data: dict[str, Any]) -> dict[str, Any]:
-    async with aiohttp.ClientSession() as session, session.post(url, data=data) as resp:
-        body = await resp.json()
-        if resp.status >= 400:
-            raise RuntimeError(f"HTTP {resp.status}: {body}")
-        return body
-
-
-async def _spotware_get(url: str, access_token: str) -> dict[str, Any] | None:
-    try:
-        async with aiohttp.ClientSession() as session:
-            full = f"{url}?access_token={access_token}"
-            async with session.get(full, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                body = await resp.json()
-                if resp.status == 200:
-                    return body.get("data")
-                logger.warning("Spotware HTTP %s: %s", resp.status, body)
-                return None
-    except Exception as exc:
-        logger.warning("Spotware request failed: %s", exc)
-        return None
-
-
-async def _rest_get_profile(access_token: str, cfg: ServerConfig) -> dict[str, Any] | None:
-    return await _spotware_get(cfg.spotware_profile_url, access_token)
-
-
-async def _rest_get_accounts(access_token: str, cfg: ServerConfig) -> list[dict]:
-    data = await _spotware_get(cfg.spotware_accounts_url, access_token)
-    return data if isinstance(data, list) else []
+def _oauth(request: web.Request) -> OAuthController:
+    """Lazily create an OAuthController from the server config."""
+    key = "_oauth_ctrl"
+    ctrl = request.app.get(key)
+    if ctrl is None:
+        ctrl = OAuthController(_server_cfg(request))
+        request.app[key] = ctrl
+    return ctrl
 
 
 # ── Account lifecycle helpers ─────────────────────────────────────────────────
@@ -111,85 +90,50 @@ async def _ensure_accounts_added(
             )
 
 
-# ── Routes ────────────────────────────────────────────────────────────────────
+async def _ensure_conn(manager: MultiAccountSessionManager, is_live: bool) -> None:
+    conn = manager.get_connection(is_live)
+    if not conn.is_connected:
+        await conn.connect()
+
+
+# ── Routes ───────────────────────────────────────────────────────────────────
 
 
 async def index(request: web.Request) -> web.Response:
     return web.Response(text=HTML_TEMPLATE, content_type="text/html")
 
 
+# ── OAuth routes (now delegated to OAuthController) ──────────────────────────
+
+
 async def api_connect(request: web.Request) -> web.Response:
-    """Build the OAuth consent URL and redirect the browser."""
+    """Redirect the browser to the cTrader OAuth consent screen."""
     cfg = _server_cfg(request)
     if not cfg.client_id:
         return web.json_response({"error": "Missing CTRADER_CLIENT_ID"}, status=500)
-    state = "".join(random.choices(string.ascii_letters + string.digits, k=32))
-    cfg.state_path.write_text(state)
-    params = {
-        "client_id": cfg.client_id,
-        "redirect_uri": cfg.redirect_uri,
-        "scope": cfg.scope,
-        "product": "web",
-        "state": state,
-    }
-    url = f"{cfg.authorize_url}?{urllib.parse.urlencode(params)}"
+    url = _oauth(request).build_consent_url()
     raise web.HTTPFound(url)
 
 
 async def callback(request: web.Request) -> web.Response:
     """Handle OAuth callback, exchange code, discover accounts, store tokens."""
-    cfg = _server_cfg(request)
-    code = request.query.get("code")
-    state = request.query.get("state")
-    error = request.query.get("error")
-    if error:
-        return web.Response(text=f"OAuth error: {error}", status=400)
-    if not code:
-        return web.Response(text="Missing authorization code", status=400)
-
-    expected = cfg.state_path.read_text() if cfg.state_path.exists() else None
-    if not expected or state != expected:
-        return web.Response(text="Invalid state parameter", status=400)
     try:
-        cfg.state_path.unlink()
-    except Exception:
-        pass
-
-    if cfg.missing_credentials():
-        return web.Response(text="Missing client credentials", status=500)
-
-    body = await _http_post(
-        cfg.token_url,
-        {
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": cfg.redirect_uri,
-            "client_id": cfg.client_id,
-            "client_secret": cfg.client_secret,
-        },
-    )
-    access_token = body.get("accessToken") or body.get("access_token")
-    refresh_token = body.get("refreshToken") or body.get("refresh_token", "")
-    expires_at = time.time() + body.get("expiresIn", body.get("expires_in", 2_628_000))
-    if not access_token:
-        return web.Response(text=f"Token exchange failed: {body}", status=400)
-
-    profile = await _rest_get_profile(access_token, cfg)
-    user_id = profile.get("userId") if profile else None
-
-    try:
-        discovered = await _rest_get_accounts(access_token, cfg)
-    except Exception as exc:
-        logger.warning("Account discovery failed: %s", exc)
-        discovered = []
+        result = await _oauth(request).handle_callback(
+            code=request.query.get("code"),
+            state=request.query.get("state"),
+            error=request.query.get("error"),
+        )
+    except RuntimeError as exc:
+        return web.Response(text=str(exc), status=400)
 
     store = _store(request)
+    discovered = result["accounts"]
     if not discovered:
         store.upsert_account(
             account_id="unknown",
-            access_token=access_token,
-            refresh_token=refresh_token,
-            expires_at=expires_at,
+            access_token=result["access_token"],
+            refresh_token=result["refresh_token"],
+            expires_at=result["expires_at"],
             brokerName="Unknown (discovery failed)",
         )
         raise web.HTTPFound("/?added=1&failed_discovery=1")
@@ -197,9 +141,9 @@ async def callback(request: web.Request) -> web.Response:
     for acc in discovered:
         store.upsert_account(
             account_id=acc["accountId"],
-            access_token=access_token,
-            refresh_token=refresh_token,
-            expires_at=expires_at,
+            access_token=result["access_token"],
+            refresh_token=result["refresh_token"],
+            expires_at=result["expires_at"],
             brokerName=acc.get("brokerName", ""),
             brokerTitle=acc.get("brokerTitle", ""),
             depositCurrency=acc.get("depositCurrency", ""),
@@ -214,10 +158,13 @@ async def callback(request: web.Request) -> web.Response:
             deleted=acc.get("deleted"),
             brokerAccountDisplayName=acc.get("brokerAccountDisplayName", ""),
             live=acc.get("live"),
-            userId=user_id,
+            userId=result["user_id"],
         )
 
     raise web.HTTPFound(f"/?added=1&accounts={len(discovered)}")
+
+
+# ── Account management routes ────────────────────────────────────────────────
 
 
 async def api_status(request: web.Request) -> web.Response:
@@ -252,29 +199,56 @@ async def api_accounts(request: web.Request) -> web.Response:
     if not record:
         return web.json_response({"error": "Account not found"}, status=404)
     try:
-        result = await _rest_get_accounts(record["access_token"], cfg)
+        ctrl = _oauth(request)
+        result = await ctrl.fetch_accounts(record["access_token"])
         return web.json_response({"accounts": result})
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
 
 
+# ── Data snapshot route ──────────────────────────────────────────────────────
+
+
 async def api_data(request: web.Request) -> web.Response:
+    """Return a full account snapshot (balance, positions, orders, deals).
+
+    Uses the **existing manager connection** rather than spawning a brand-new
+    ``CTraderSession``.  This avoids token-refresh races and TCP churn.
+    """
     body = await request.json()
     account_id = body.get("account_id")
     is_live = bool(body.get("is_live", False))
     if not account_id:
         return web.json_response({"error": "Missing account_id"}, status=400)
 
-    cfg = _server_cfg(request)
-    record = _store(request).get_account(account_id)
-    if not record:
-        return web.json_response({"error": "Account not found"}, status=404)
+    manager = _manager(request)
+    store = _store(request)
 
     try:
-        data = await _fetch_account_data(record, int(account_id), is_live, cfg)
-        return web.json_response(data)
+        await _ensure_accounts_added(manager, store)
+        await _ensure_conn(manager, is_live)
+        snapshot = await fetch_account_snapshot(
+            manager, int(account_id), is_live
+        )
+        # Frontend expects the payload nested under "tcp"
+        return web.json_response({"tcp": snapshot})
+    except CTraderProtocolError as exc:
+        if "ACCESS_TOKEN" in exc.error_code or "ACCESS_DENIED" in exc.error_code:
+            logger.warning(
+                "Token invalid for account %s: %s", account_id, exc
+            )
+            return web.json_response(
+                {
+                    "error": "INVALID_TOKEN",
+                    "description": str(exc),
+                    "account_id": account_id,
+                },
+                status=401,
+            )
+        logger.exception("fetch_account_snapshot failed")
+        return web.json_response({"error": str(exc)}, status=500)
     except Exception as exc:
-        logger.exception("fetch_account_data failed")
+        logger.exception("fetch_account_snapshot failed")
         return web.json_response({"error": str(exc)}, status=500)
 
 
@@ -301,10 +275,7 @@ async def api_connect_all(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc)}, status=500)
 
 
-async def _ensure_conn(manager: MultiAccountSessionManager, is_live: bool) -> None:
-    conn = manager.get_connection(is_live)
-    if not conn.is_connected:
-        await conn.connect()
+# ── Trading routes ───────────────────────────────────────────────────────────
 
 
 @dataclass
@@ -398,7 +369,7 @@ async def api_subscribe_spots(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc)}, status=500)
 
 
-# ── New query endpoints ──────────────────────────────────────────────────────
+# ── Query routes ─────────────────────────────────────────────────────────────
 
 
 async def api_historical_bars(request: web.Request) -> web.Response:
@@ -510,10 +481,7 @@ async def api_symbol_categories(request: web.Request) -> web.Response:
         result = await conn.get_symbol_category_list(account_id)
         return web.json_response({
             "categories": [
-                {
-                    "id": getattr(c, "id", None),
-                    "name": getattr(c, "name", None),
-                }
+                {"id": getattr(c, "id", None), "name": getattr(c, "name", None)}
                 for c in getattr(result, "symbolCategory", [])
             ]
         })
@@ -692,7 +660,7 @@ async def api_order_list(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc)}, status=500)
 
 
-# ── Execution helpers ─────────────────────────────────────────────────────────
+# ── Execution helpers ────────────────────────────────────────────────────────
 
 
 def _resolve_account_ids(
@@ -761,196 +729,6 @@ async def _execute_trade(
             })
 
     return {"results": results}
-
-
-# ── Account snapshot helpers ──────────────────────────────────────────────────
-
-
-async def _fetch_account_data(
-    record: dict[str, Any],
-    account_id: int,
-    use_live: bool,
-    cfg: ServerConfig,
-) -> dict[str, Any]:
-    cid = cfg.client_id
-    csec = cfg.client_secret
-    if not cid or not csec:
-        raise RuntimeError("Missing client credentials")
-
-    session = CTraderSession(
-        client_id=cid,
-        client_secret=csec,
-        access_token=record["access_token"],
-        refresh_token=record.get("refresh_token", ""),
-        account_id=account_id,
-        use_live=use_live,
-        expires_at=record.get("expires_at", 0),
-    )
-    try:
-        await session.start()
-        actual_id = session.account_id
-
-        trader_res = await session.protocol.get_trader(actual_id)
-        trader = getattr(trader_res, "trader", None)
-        money_digits = getattr(trader, "moneyDigits", 2) or 2
-        divisor = 10 ** money_digits
-        balance = getattr(trader, "balance", 0) / divisor
-
-        rec_res = await session.protocol.reconcile(actual_id)
-
-        pnl_res = await session.protocol.get_unrealized_pnl(actual_id)
-        total_pnl = sum(
-            (getattr(item, "netUnrealizedPnL", getattr(item, "grossUnrealizedPnL", 0)) or 0) / divisor
-            for item in list(getattr(pnl_res, "positionUnrealizedPnL", []))
-        )
-
-        now_ms = int(time.time() * 1000)
-        day_ago_ms = now_ms - 24 * 60 * 60 * 1000
-        orders_res = await session.protocol.send_request(
-            "ProtoOAOrderListReq",
-            ctidTraderAccountId=actual_id,
-            fromTimestamp=day_ago_ms,
-            toTimestamp=now_ms,
-        )
-        deals_res = await session.protocol.send_request(
-            "ProtoOADealListReq",
-            ctidTraderAccountId=actual_id,
-            fromTimestamp=day_ago_ms,
-            toTimestamp=now_ms,
-            maxRows=1000,
-        )
-
-        def sym_name(sym_id: int | None) -> str:
-            if sym_id is None:
-                return "—"
-            info = session.market_data.get_symbol(sym_id)
-            return info.name if info else f"ID:{sym_id}"
-
-        positions = []
-        for pos in list(getattr(rec_res, "position", [])):
-            td = getattr(pos, "tradeData", None)
-            positions.append({
-                "position_id": getattr(pos, "positionId", None),
-                "symbol": sym_name(getattr(td, "symbolId", None)) if td else "—",
-                "side": _side_name(getattr(td, "tradeSide", 0)) if td else "—",
-                "volume_lots": _vol_lots(td, session.market_data) if td else 0.0,
-                "open_price": getattr(pos, "price", 0) or None,
-                "stop_loss": _price(getattr(pos, "stopLoss", 0), divisor),
-                "take_profit": _price(getattr(pos, "takeProfit", 0), divisor),
-                "swap": getattr(pos, "swap", 0) / divisor,
-                "commission": getattr(pos, "commission", 0) / divisor,
-                "used_margin": getattr(pos, "usedMargin", 0) / divisor,
-            })
-
-        pending_orders = []
-        for order in list(getattr(rec_res, "order", [])):
-            td = getattr(order, "tradeData", None)
-            if getattr(order, "orderStatus", 0) != 1:
-                continue
-            pending_orders.append({
-                "order_id": getattr(order, "orderId", None),
-                "symbol": sym_name(getattr(td, "symbolId", None)) if td else "—",
-                "side": _side_name(getattr(td, "tradeSide", 0)) if td else "—",
-                "volume_lots": _vol_lots(td, session.market_data) if td else 0.0,
-                "order_type": _order_type_name(getattr(order, "orderType", 0)),
-                "limit_price": _price(getattr(order, "limitPrice", 0), divisor),
-                "stop_price": _price(getattr(order, "stopPrice", 0), divisor),
-                "stop_loss": _price(getattr(order, "stopLoss", 0), divisor),
-                "take_profit": _price(getattr(order, "takeProfit", 0), divisor),
-            })
-
-        return {
-            "account_id": actual_id,
-            "environment": "live" if use_live else "demo",
-            "balance": balance,
-            "equity": balance + total_pnl,
-            "unrealized_pnl": total_pnl,
-            "money_digits": money_digits,
-            "currency": getattr(trader, "depositCurrency", "") if trader else "",
-            "leverage": getattr(trader, "leverageInCents", 0) / 100 if trader else 0.0,
-            "broker_name": getattr(trader, "brokerName", "") if trader else "",
-            "positions": positions,
-            "pending_orders": pending_orders,
-            "orders_24h": [
-                _fmt_order(o, session.market_data, divisor)
-                for o in list(getattr(orders_res, "order", []))
-            ],
-            "deals_24h": [
-                _fmt_deal(d, session.market_data, divisor)
-                for d in list(getattr(deals_res, "deal", []))
-            ],
-        }
-    finally:
-        await session.stop()
-
-
-def _side_name(code: int) -> str:
-    return {1: "BUY", 2: "SELL"}.get(code, str(code))
-
-
-def _order_type_name(code: int) -> str:
-    return {
-        1: "MARKET",
-        2: "LIMIT",
-        3: "STOP",
-        4: "STOP_LOSS_TAKE_PROFIT",
-        5: "MARKET_RANGE",
-        6: "STOP_LIMIT",
-    }.get(code, str(code))
-
-
-def _price(raw: int, divisor: float) -> float | None:
-    return raw / divisor if raw else None
-
-
-def _vol_lots(td: Any, market_data: Any) -> float:
-    sym_id = getattr(td, "symbolId", None)
-    raw = getattr(td, "volume", 0)
-    if sym_id is None:
-        return raw / 100 / 100_000
-    info = market_data.get_symbol(sym_id)
-    lot_size = info.lot_size if info and info.lot_size else 100_000
-    return raw / 100 / lot_size
-
-
-def _fmt_order(order: Any, market_data: Any, divisor: float) -> dict[str, Any]:
-    td = getattr(order, "tradeData", None)
-    sym = market_data.get_symbol(getattr(td, "symbolId", None)) if td else None
-    return {
-        "order_id": getattr(order, "orderId", None),
-        "symbol": sym.name if sym else (getattr(td, "symbolId", None) if td else None),
-        "side": _side_name(getattr(td, "tradeSide", 0)) if td else "—",
-        "volume_lots": _vol_lots(td, market_data) if td else 0.0,
-        "order_type": _order_type_name(getattr(order, "orderType", 0)),
-        "status": {
-            1: "ACCEPTED",
-            2: "FILLED",
-            3: "REJECTED",
-            4: "EXPIRED",
-            5: "CANCELLED",
-        }.get(getattr(order, "orderStatus", 0), str(getattr(order, "orderStatus", 0))),
-    }
-
-
-def _fmt_deal(deal: Any, market_data: Any, divisor: float) -> dict[str, Any]:
-    sym = market_data.get_symbol(getattr(deal, "symbolId", None))
-    return {
-        "deal_id": getattr(deal, "dealId", None),
-        "symbol": sym.name if sym else getattr(deal, "symbolId", None),
-        "side": _side_name(getattr(deal, "tradeSide", 0)),
-        "volume": getattr(deal, "volume", 0),
-        "filled_volume": getattr(deal, "filledVolume", 0),
-        "price": getattr(deal, "executionPrice", 0) / divisor,
-        "commission": getattr(deal, "commission", 0) / divisor,
-        "status": {
-            2: "FILLED",
-            3: "PARTIALLY_FILLED",
-            4: "REJECTED",
-            5: "INTERNALLY_REJECTED",
-            6: "ERROR",
-            7: "MISSED",
-        }.get(getattr(deal, "dealStatus", 0), str(getattr(deal, "dealStatus", 0))),
-    }
 
 
 __all__ = [

@@ -107,9 +107,19 @@ class CTRaderConfig:
     client_secret: str = ""
     demo_host: str = "demo.ctraderapi.com"
     live_host: str = "live.ctraderapi.com"
+    # ------------------------------------------------------------------
+    # cTrader Open API OAuth (NOT Spotware Connect)
+    # These tokens are used for protobuf TCP auth
+    # (ProtoOAApplicationAuthReq / ProtoOAAccountAuthReq).
+    # ------------------------------------------------------------------
     token_url: str = "https://openapi.ctrader.com/apps/token"
     redirect_uri: str = "http://localhost:3300/callback"
     authorize_url: str = "https://id.ctrader.com/my/settings/openapi/grantingaccess/"
+    # ------------------------------------------------------------------
+    # Spotware Connect REST (account discovery during OAuth callback ONLY)
+    # These accept the same access_token right after OAuth exchange
+    # but may reject it later — do NOT use for token validation.
+    # ------------------------------------------------------------------
     spotware_profile_url: str = "https://api.spotware.com/connect/profile"
     spotware_accounts_url: str = "https://api.spotware.com/connect/tradingaccounts"
     scope: str = "trading"

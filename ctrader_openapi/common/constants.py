@@ -23,6 +23,21 @@ DEMO_WS_URL = f"wss://{DEMO_HOST}:{PROTOCOL_JSON_PORT}"
 LIVE_WS_URL = f"wss://{LIVE_HOST}:{PROTOCOL_JSON_PORT}"
 
 # ── OAuth / REST endpoints ────────────────────────────────────────────────────
+#
+# TWO DISTINCT AUTH SYSTEMS — do not confuse them:
+#
+# 1. cTrader Open API OAuth (TOKEN_URL)
+#    Issues tokens consumed by the protobuf TCP protocol
+#    (ProtoOAApplicationAuthReq / ProtoOAAccountAuthReq).
+#    Token lifecycle: exchange auth code → access_token + refresh_token
+#    → use on TCP → refresh via POST when expired.
+#
+# 2. Spotware Connect REST (SPOTWARE_*_URL)
+#    Accepts the SAME access_token immediately after OAuth exchange to
+#    discover trading accounts and profile data.  These are REST endpoints
+#    that happen to share the same token format, but they are NOT the same
+#    auth system.  A token that works for TCP may be rejected by the REST
+#    endpoints after the initial OAuth window.
 
 TOKEN_URL = "https://openapi.ctrader.com/apps/token"
 SPOTWARE_PROFILE_URL = "https://api.spotware.com/connect/profile"

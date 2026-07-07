@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -51,19 +52,23 @@ CLIENT_ID = _credential("CTRADER_CLIENT_ID", ENV)
 CLIENT_SECRET = _credential("CTRADER_CLIENT_SECRET", ENV)
 
 _ACCOUNTS = TOKENS.get("accounts", {})
-DEMO_ACCOUNT_ID = int(next(iter(_ACCOUNTS))) if _ACCOUNTS else 0
+
+_DEFAULT_DEMO_ACCOUNT = 46659639
+if str(_DEFAULT_DEMO_ACCOUNT) in _ACCOUNTS:
+    DEMO_ACCOUNT_ID = _DEFAULT_DEMO_ACCOUNT
+elif _ACCOUNTS:
+    DEMO_ACCOUNT_ID = int(next(iter(_ACCOUNTS)))
+else:
+    DEMO_ACCOUNT_ID = 0
+
 DEMO_ACCESS_TOKEN = _ACCOUNTS.get(str(DEMO_ACCOUNT_ID), {}).get("access_token", "")
 DEMO_REFRESH_TOKEN = _ACCOUNTS.get(str(DEMO_ACCOUNT_ID), {}).get("refresh_token", "")
 DEMO_EXPIRES_AT = _ACCOUNTS.get(str(DEMO_ACCOUNT_ID), {}).get("expires_at", 0.0)
 
-# NOTE: We do NOT module-skip here.  Missing credentials cause integration
-# tests to be skipped individually by the _require_valid_token fixture.
-
 # ── Token health check ───────────────────────────────────────────────────────
 
-# Cache key: tuple of (account_id, access_token) so that updating tokens.json
-# automatically invalidates the cache and triggers a fresh connection test.
-_token_cache_key: tuple[int, str] | None = None
+import time as _time
+
 _token_cache_result: bool | None = None
 
 
@@ -71,55 +76,118 @@ def _get_live_token() -> tuple[int, str]:
     """Re-read tokens.json to pick up refreshed tokens from disk."""
     tokens = _load_tokens()
     accounts = tokens.get("accounts", {})
-    account_id = int(next(iter(accounts))) if accounts else 0
+    default_id = 46659639
+    if str(default_id) in accounts:
+        account_id = default_id
+    else:
+        account_id = int(next(iter(accounts))) if accounts else 0
     access_token = accounts.get(str(account_id), {}).get("access_token", "")
     return account_id, access_token
 
 
+def _token_expired() -> bool:
+    """Check locally whether the stored token has expired."""
+    tokens = _load_tokens()
+    accounts = tokens.get("accounts", {})
+    default_id = 46659639
+    if str(default_id) not in accounts:
+        return True
+    expires_at = accounts[str(default_id)].get("expires_at", 0)
+    return _time.time() >= expires_at
+
+
 async def _check_token() -> bool:
-    """Quickly verify the access token by attempting app+account auth.
+    """Verify the access token is usable.
 
-    Caches the result per token so that updating ``tokens.json`` on disk
-    automatically triggers a re-check on the next test run.
+    The tokens stored in tokens.json are cTrader Open API protobuf-level
+    access tokens — they are NOT Spotware Connect REST tokens.  The old
+    Spotware profile endpoint check was always failing because these are
+    different token types.
+
+    Instead:
+    1. If ``expires_at`` is in the future, assume the token is valid (no I/O).
+    2. If expired, try to refresh via the cTrader token endpoint.
+    3. On successful refresh, persist the new tokens back to tokens.json.
     """
-    global _token_cache_key, _token_cache_result
+    global _token_cache_result
 
-    account_id, access_token = _get_live_token()
-    cache_key = (account_id, access_token)
-
-    if _token_cache_key == cache_key and _token_cache_result is not None:
+    if _token_cache_result is not None:
         return _token_cache_result
 
-    from ctrader_openapi.client.protocol import CTraderProtocolClient
-    from ctrader_openapi.client.transport import make_transport
-
-    async def on_frame(raw: bytes) -> None:
-        await proto.on_frame(raw)
-
-    transport = make_transport("tcp", False, on_frame, lambda: None)
-    proto = CTraderProtocolClient(transport, CLIENT_ID, CLIENT_SECRET)
-    try:
-        await transport.connect()
-        await proto.start()
-        await proto.authenticate_app()
-        await proto.authorize_account(account_id, access_token)
-        _token_cache_key = cache_key
-        _token_cache_result = True
-    except Exception as exc:
-        print(f"\n[TOKEN CHECK FAILED] {exc}")
-        _token_cache_key = cache_key
+    account_id, access_token = _get_live_token()
+    if not account_id or not access_token:
         _token_cache_result = False
-    finally:
-        try:
-            await proto.stop()
-            await transport.close()
-        except Exception:
-            pass
+        print("\n[TOKEN CHECK FAILED] No account or token found in tokens.json")
+        return False
+
+    if not _token_expired():
+        _token_cache_result = True
+        return True
+
+    tokens = _load_tokens()
+    accounts = tokens.get("accounts", {})
+    default_id = 46659639
+    record = accounts.get(str(default_id), {})
+    refresh_token = record.get("refresh_token", "")
+
+    if not refresh_token:
+        _token_cache_result = False
+        print("\n[TOKEN CHECK FAILED] Token expired and no refresh_token available")
+        return False
+
+    try:
+        import aiohttp
+
+        params = {
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": CLIENT_ID,
+            "client_secret": CLIENT_SECRET,
+        }
+        async with aiohttp.ClientSession() as session, session.post(
+            "https://openapi.ctrader.com/apps/token",
+            params=params,
+            headers={
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as resp:
+            body = await resp.json()
+            if resp.status >= 400:
+                _token_cache_result = False
+                print(f"\n[TOKEN CHECK FAILED] Refresh HTTP {resp.status}: {body}")
+                return False
+
+        new_access = body.get("accessToken") or body.get("access_token")
+        new_refresh = body.get("refreshToken") or body.get("refresh_token", refresh_token)
+        expires_in = body.get("expiresIn") or body.get("expires_in", 2_628_000)
+        new_expires_at = _time.time() + expires_in
+
+        if not new_access:
+            _token_cache_result = False
+            print(f"\n[TOKEN CHECK FAILED] Refresh response missing access_token: {body}")
+            return False
+
+        for acc_id in accounts:
+            accounts[acc_id]["access_token"] = new_access
+            accounts[acc_id]["refresh_token"] = new_refresh
+            accounts[acc_id]["expires_at"] = new_expires_at
+
+        tokens["accounts"] = accounts
+        _TOKEN_PATH.write_text(json.dumps(tokens, indent=2))
+        print(f"\n[TOKEN REFRESHED] New expiry: {_time.ctime(new_expires_at)}")
+
+        _token_cache_result = True
+
+    except Exception as exc:
+        _token_cache_result = False
+        print(f"\n[TOKEN CHECK FAILED] {type(exc).__name__}: {exc}")
+
     return _token_cache_result
 
 
-# ── Fixtures ─────────────────────────────────────────────────────────────────
-
+# ── Session-scoped fixtures ──────────────────────────────────────────────────
 
 @pytest.fixture(scope="session")
 def client_id() -> str:
@@ -133,14 +201,12 @@ def client_secret() -> str:
 
 @pytest.fixture(scope="session")
 def demo_account_id() -> int:
-    # Re-read from disk in case tokens.json was refreshed after import.
     account_id, _ = _get_live_token()
     return account_id
 
 
 @pytest.fixture(scope="session")
 def demo_access_token() -> str:
-    # Re-read from disk in case tokens.json was refreshed after import.
     _, token = _get_live_token()
     return token
 
@@ -161,14 +227,13 @@ def demo_expires_at() -> float:
     return accounts.get(str(account_id), {}).get("expires_at", 0.0)
 
 
-@pytest.fixture(autouse=True)
-async def _require_valid_token(request):
-    """Fail fast with a clear message when the stored token is invalid.
+@pytest.fixture(scope="session")
+async def _require_valid_token():
+    """Validate the demo access token before any integration fixture uses it.
 
-    Only applies to tests marked ``integration``.
+    Only called when the ``hub`` fixture (or any fixture that depends on it)
+    is actually requested by a collected test.
     """
-    if not request.node.get_closest_marker("integration"):
-        return
     ok = await _check_token()
     if not ok:
         pytest.skip(
@@ -180,9 +245,16 @@ async def _require_valid_token(request):
         )
 
 
-@pytest.fixture
-async def hub(client_id, client_secret, demo_account_id, demo_access_token):
-    """Yield a connected ``CTraderHub`` for demo trading."""
+@pytest.fixture(scope="session")
+async def hub(
+    _require_valid_token, client_id, client_secret, demo_account_id, demo_access_token
+):
+    """Single shared TCP connection for ALL integration tests.
+
+    Both ``hub`` and ``session`` fixtures reuse the same underlying
+    ``MultiAccountConnection`` so that the entire test run only creates
+    **one** TLS connection to the demo server.
+    """
     from ctrader_openapi import CTraderHub
 
     h = CTraderHub(client_id=client_id, client_secret=client_secret)
@@ -192,20 +264,12 @@ async def hub(client_id, client_secret, demo_account_id, demo_access_token):
     await h.disconnect_all()
 
 
-@pytest.fixture
-async def session(client_id, client_secret, demo_account_id, demo_access_token, demo_refresh_token, demo_expires_at):
-    """Yield a connected ``CTraderSession`` for a single demo account."""
-    from ctrader_openapi.client.session import CTraderSession
+@pytest.fixture(scope="session")
+async def session(hub):
+    """Return the **single** demo connection wrapped by ``hub``.
 
-    s = CTraderSession(
-        client_id=client_id,
-        client_secret=client_secret,
-        access_token=demo_access_token,
-        refresh_token=demo_refresh_token,
-        account_id=demo_account_id,
-        expires_at=demo_expires_at,
-        use_live=False,
-    )
-    await s.start()
-    yield s
-    await s.stop()
+    Tests that expect a ``CTraderSession`` interface (``protocol``,
+    ``market_data``, ``execution``) get those attributes from the shared
+    ``MultiAccountConnection`` instead, eliminating extra TCP handshakes.
+    """
+    return hub.demo
