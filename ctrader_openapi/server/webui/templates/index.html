@@ -3,75 +3,126 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>cTrader Dashboard</title>
+<title>cTrader Debug Console</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<div class="dashboard">
+<div class="debug-console">
+
+  <!-- Scanline overlay -->
+  <div class="scanlines"></div>
+
+  <!-- Grid pattern overlay -->
+  <div class="grid-pattern"></div>
 
   <!-- ── Header ─────────────────────────────────────────────────────── -->
-  <header class="header">
-    <div class="header-logo">cTrader<span>.terminal</span></div>
-    <div class="header-divider"></div>
-    <div id="spot-ticker" class="spot-ticker"></div>
-    <div class="header-divider"></div>
-    <div class="header-status" style="position:relative;" id="health-area">
-      <div class="status-dot" id="server-dot" title="Server health"></div>
-      <span class="status-label" id="server-status-label">checking...</span>
-      <div class="header-divider"></div>
-      <div class="status-dot" id="ws-dot" title="WebSocket"></div>
-      <span class="status-label" id="ws-status-label">disconnected</span>
+  <header class="hdr">
+    <div class="hdr-logo">
+      <span class="logo-icon">◈</span>
+      <span class="logo-text">cTrader<span class="logo-dim">.debug</span></span>
     </div>
+    <div class="hdr-divider"></div>
+
+    <!-- Diagnostic bar -->
+    <div class="diag-bar">
+      <div class="diag-item" id="diag-health">
+        <span class="diag-dot" id="dot-health"></span>
+        <span class="diag-label">HEALTH</span>
+      </div>
+      <div class="diag-item" id="diag-ws">
+        <span class="diag-dot" id="dot-ws"></span>
+        <span class="diag-label">WS</span>
+      </div>
+      <div class="diag-item" id="diag-demo">
+        <span class="diag-dot" id="dot-demo"></span>
+        <span class="diag-label">DEMO</span>
+      </div>
+      <div class="diag-item" id="diag-live">
+        <span class="diag-dot" id="dot-live"></span>
+        <span class="diag-label">LIVE</span>
+      </div>
+    </div>
+
+    <div class="hdr-divider"></div>
+    <div class="hdr-clock" id="hdr-clock">00:00:00</div>
+    <div class="hdr-divider"></div>
+    <div class="hdr-uptime mono" id="hdr-uptime">0.0s</div>
   </header>
 
   <!-- ── Sidebar ────────────────────────────────────────────────────── -->
   <aside class="sidebar">
 
     <!-- Accounts -->
-    <div class="sidebar-section" id="accounts-section">
-      <div class="section-header">
-        <div class="section-title">Accounts</div>
-        <button class="btn btn-primary btn-small" id="btn-add-account">+ Add</button>
+    <div class="sb-section">
+      <div class="sb-header">
+        <span class="sb-title">ACCOUNTS</span>
+        <button class="btn btn-accent btn-xs" id="btn-add-account">+ Add</button>
       </div>
       <div id="accounts-list">
-        <div class="loading-text"><span class="loading-spinner"></span>Loading accounts...</div>
+        <div class="loading-text"><span class="spinner"></span> Loading...</div>
+      </div>
+    </div>
+
+    <!-- Test Config -->
+    <div class="sb-section">
+      <div class="sb-header">
+        <span class="sb-title">TEST CONFIG</span>
+      </div>
+      <div class="cfg-group">
+        <label class="cfg-label">Symbol ID</label>
+        <input class="cfg-input" id="cfg-symbol" type="number" value="1">
+      </div>
+      <div class="cfg-group">
+        <label class="cfg-label">Volume (lots)</label>
+        <input class="cfg-input" id="cfg-volume" type="number" step="0.01" value="0.01">
+      </div>
+      <div class="cfg-group">
+        <label class="cfg-label">Bar Period</label>
+        <select class="cfg-input" id="cfg-period">
+          <option value="M1">M1</option>
+          <option value="M5">M5</option>
+          <option value="H1" selected>H1</option>
+          <option value="D1">D1</option>
+        </select>
+      </div>
+      <div class="cfg-group">
+        <label class="cfg-check">
+          <input type="checkbox" id="cfg-dry-run" checked>
+          <span>Dry run (skip trades)</span>
+        </label>
+      </div>
+      <div class="cfg-actions">
+        <button class="btn btn-green" id="btn-run-all">
+          <span class="btn-icon">▶</span> Run All Tests
+        </button>
+        <button class="btn btn-muted" id="btn-run-infra">
+          <span class="btn-icon">◈</span> Infra Only
+        </button>
       </div>
     </div>
 
     <!-- Trade Form -->
-    <div class="sidebar-section" id="trade-section">
-      <div class="section-header">
-        <div class="section-title">Trade</div>
-        <span class="account-count-badge" id="trade-count" style="display:none;">0</span>
+    <div class="sb-section">
+      <div class="sb-header">
+        <span class="sb-title">TRADE</span>
+        <span class="badge badge-live" id="trade-env-badge" style="display:none;"></span>
       </div>
-      <div class="form-row">
-        <div class="form-group">
-          <label class="form-label">Symbol ID</label>
-          <input class="form-input" id="trade-symbol" type="number" value="1">
-        </div>
-        <div class="form-group">
-          <label class="form-label">Volume (lots)</label>
-          <input class="form-input" id="trade-volume" type="number" step="0.01" value="0.01">
+      <div class="cfg-row">
+        <div class="cfg-group">
+          <label class="cfg-label">Side</label>
+          <div class="trade-btns">
+            <button class="btn btn-buy-sm" id="btn-buy">BUY</button>
+            <button class="btn btn-sell-sm" id="btn-sell">SELL</button>
+          </div>
         </div>
       </div>
-      <label class="form-check">
-        <input type="checkbox" id="trade-all"> All saved accounts
+      <label class="cfg-check" style="margin-top:var(--sp-xs);">
+        <input type="checkbox" id="trade-all"> All accounts
       </label>
-      <div id="trade-accounts-wrap" style="margin-top:var(--space-sm); display:none;">
-        <select class="form-select" id="trade-accounts" multiple style="min-height:3.5rem;"></select>
-      </div>
-      <div class="form-actions">
-        <button class="btn btn-buy" id="btn-buy">Buy</button>
-        <button class="btn btn-sell" id="btn-sell">Sell</button>
-      </div>
-      <div class="form-actions">
-        <button class="btn btn-small" id="btn-connect-all">Connect All</button>
-        <button class="btn btn-small" id="btn-subscribe">Subscribe EURUSD</button>
-      </div>
-      <div class="trade-result" id="trade-result"></div>
+      <div id="trade-result" class="trade-result"></div>
     </div>
 
   </aside>
@@ -79,45 +130,106 @@
   <!-- ── Main Content ───────────────────────────────────────────────── -->
   <main class="main" id="main-content">
 
-    <!-- No-account empty state -->
-    <div id="no-account-state" class="empty-state" style="display:none;">
-      Select an account from the sidebar to view trading data.
-    </div>
-
-    <!-- Summary Stats -->
-    <div class="summary-stats" id="summary-stats" style="display:none;">
-      <div class="stat-tile" id="tile-balance"><div class="stat-value" id="stat-balance">--</div><div class="stat-label">Balance</div></div>
-      <div class="stat-tile" id="tile-equity"><div class="stat-value" id="stat-equity">--</div><div class="stat-label">Equity</div></div>
-      <div class="stat-tile" id="tile-pnl"><div class="stat-value" id="stat-pnl">--</div><div class="stat-label">Unrealized PnL</div></div>
-      <div class="stat-tile" id="tile-leverage"><div class="stat-value" id="stat-leverage">--</div><div class="stat-label">Leverage</div></div>
-      <div class="stat-tile" id="tile-currency"><div class="stat-value" id="stat-currency">--</div><div class="stat-label">Currency</div></div>
-      <div class="stat-tile" id="tile-broker"><div class="stat-value" id="stat-broker">--</div><div class="stat-label">Broker</div></div>
-    </div>
-
-    <!-- Tabbed TCP Data -->
-    <div class="panel" id="data-panel" style="display:none;">
-      <div class="tabs" id="data-tabs">
-        <button class="tab active" data-tab="positions">Positions <span class="tab-count" id="count-positions">0</span></button>
-        <button class="tab" data-tab="pending">Pending <span class="tab-count" id="count-pending">0</span></button>
-        <button class="tab" data-tab="deals">24h Deals <span class="tab-count" id="count-deals">0</span></button>
-        <button class="tab" data-tab="history">24h Orders <span class="tab-count" id="count-history">0</span></button>
-        <button class="tab" data-tab="raw">Raw JSON</button>
+    <!-- Summary Strip -->
+    <div class="summary-strip" id="summary-strip">
+      <div class="sum-item">
+        <span class="sum-value" id="sum-total">0</span>
+        <span class="sum-label">TOTAL</span>
       </div>
-      <div id="tab-positions" class="tab-content active panel-body"></div>
-      <div id="tab-pending" class="tab-content panel-body"></div>
-      <div id="tab-deals" class="tab-content panel-body"></div>
-      <div id="tab-history" class="tab-content panel-body"></div>
-      <div id="tab-raw" class="tab-content panel-body"></div>
+      <div class="sum-item sum-pass">
+        <span class="sum-value" id="sum-pass">0</span>
+        <span class="sum-label">PASSED</span>
+      </div>
+      <div class="sum-item sum-fail">
+        <span class="sum-value" id="sum-fail">0</span>
+        <span class="sum-label">FAILED</span>
+      </div>
+      <div class="sum-item sum-skip">
+        <span class="sum-value" id="sum-skip">0</span>
+        <span class="sum-label">SKIPPED</span>
+      </div>
+      <div class="sum-item">
+        <span class="sum-value mono" id="sum-time">0ms</span>
+        <span class="sum-label">TOTAL TIME</span>
+      </div>
+      <div class="sum-progress">
+        <div class="sum-bar" id="sum-bar"></div>
+      </div>
+    </div>
+
+    <!-- Test Matrix -->
+    <div class="test-matrix" id="test-matrix">
+
+      <!-- Infrastructure -->
+      <div class="test-group">
+        <div class="group-label">
+          <span class="group-icon">◇</span> INFRASTRUCTURE
+        </div>
+        <div class="test-grid" id="grid-infra"></div>
+      </div>
+
+      <!-- Connection -->
+      <div class="test-group">
+        <div class="group-label">
+          <span class="group-icon">◇</span> CONNECTION &amp; ACCOUNT
+        </div>
+        <div class="test-grid" id="grid-connection"></div>
+      </div>
+
+      <!-- Market Data -->
+      <div class="test-group">
+        <div class="group-label">
+          <span class="group-icon">◇</span> MARKET DATA
+        </div>
+        <div class="test-grid" id="grid-market"></div>
+      </div>
+
+      <!-- Account / Risk -->
+      <div class="test-group">
+        <div class="group-label">
+          <span class="group-icon">◇</span> ACCOUNT &amp; RISK
+        </div>
+        <div class="test-grid" id="grid-risk"></div>
+      </div>
+
+      <!-- Orders / Deals -->
+      <div class="test-group">
+        <div class="group-label">
+          <span class="group-icon">◇</span> ORDERS &amp; DEALS
+        </div>
+        <div class="test-grid" id="grid-orders"></div>
+      </div>
+
+      <!-- Trading -->
+      <div class="test-group">
+        <div class="group-label">
+          <span class="group-icon">◇</span> TRADING (ADVANCED)
+        </div>
+        <div class="test-grid" id="grid-trading"></div>
+      </div>
+
+    </div>
+
+    <!-- Detail Panel -->
+    <div class="detail-panel" id="detail-panel" style="display:none;">
+      <div class="detail-header">
+        <span class="detail-title" id="detail-title">Test Detail</span>
+        <button class="btn btn-xs btn-muted" id="btn-close-detail">✕</button>
+      </div>
+      <div class="detail-body" id="detail-body"></div>
     </div>
 
     <!-- Event Stream -->
     <div class="event-panel" id="event-panel">
-      <div class="event-filters">
-        <select class="event-filter-select" id="filter-type"><option value="">All types</option></select>
-        <select class="event-filter-select" id="filter-env"><option value="">All env</option><option value="demo">Demo</option><option value="live">Live</option></select>
-        <input class="event-filter-input" id="filter-acct" placeholder="Account #">
-        <button class="btn btn-small" id="btn-clear-events">Clear</button>
-        <span class="event-count-label" id="event-count-label">0 events</span>
+      <div class="event-header">
+        <span class="event-title">EVENT STREAM</span>
+        <div class="event-controls">
+          <select class="cfg-input cfg-xs" id="filter-type"><option value="">ALL</option></select>
+          <select class="cfg-input cfg-xs" id="filter-env"><option value="">ALL</option><option value="demo">DEMO</option><option value="live">LIVE</option></select>
+          <input class="cfg-input cfg-xs" id="filter-acct" placeholder="Acct #">
+          <button class="btn btn-xs btn-muted" id="btn-clear-events">CLEAR</button>
+          <span class="event-count mono" id="event-count">0</span>
+        </div>
       </div>
       <div class="event-log" id="event-log">
         <div class="event-empty">Waiting for events...</div>

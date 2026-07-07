@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════════════
-   cTrader Dashboard — Application Logic
+   cTrader Debug Console — Test Orchestration Engine
    ═══════════════════════════════════════════════════════════════════════ */
 
 /* ── State ─────────────────────────────────────────────────────────────── */
@@ -10,7 +10,6 @@ const State = {
   accounts: [],
   selectedAccountId: null,
   selectedIsLive: false,
-  tcpData: null,
   events: [],
   maxEvents: 500,
   ws: null,
@@ -19,17 +18,20 @@ const State = {
   healthData: null,
   spots: {},
   filters: { type: '', env: '', acct: '' },
-  subscribers: [],
-  _notify(key, data) { this.subscribers.forEach(fn => fn(key, data)); },
-  subscribe(fn) { this.subscribers.push(fn); },
+  startTime: Date.now(),
+  testResults: {},
+  runningTests: false,
 };
 
 /* ── API Layer ────────────────────────────────────────────────────────── */
 
-async function api(path, method = 'GET', body = null) {
-  const opts = { method, headers: {} };
+async function api(path, method = 'GET', body = null, timeout = 15000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeout);
+  const opts = { method, headers: {}, signal: ctrl.signal };
   if (body) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
   const res = await fetch(path, opts);
+  clearTimeout(timer);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || data.detail || ('HTTP ' + res.status));
   return data;
@@ -43,7 +45,16 @@ function toast(message, type = 'success') {
   el.className = 'toast toast-' + type;
   el.textContent = message;
   container.appendChild(el);
-  setTimeout(() => { el.classList.add('exiting'); setTimeout(() => el.remove(), 200); }, 3000);
+  setTimeout(() => { el.classList.add('exiting'); setTimeout(() => el.remove(), 150); }, 2500);
+}
+
+/* ── Clock / Uptime ───────────────────────────────────────────────────── */
+
+function tickClock() {
+  const now = new Date();
+  document.getElementById('hdr-clock').textContent = now.toLocaleTimeString('en-US', { hour12: false });
+  const elapsed = ((Date.now() - State.startTime) / 1000).toFixed(1);
+  document.getElementById('hdr-uptime').textContent = elapsed + 's';
 }
 
 /* ── Health Polling ─────────────────────────────────────────────────────── */
@@ -52,7 +63,6 @@ async function fetchHealth() {
   try {
     const data = await api('/health');
     State.healthData = data;
-    State._notify('health', data);
     renderHealth(data);
   } catch (_) {
     State.healthData = null;
@@ -61,20 +71,15 @@ async function fetchHealth() {
 }
 
 function renderHealth(data) {
-  const dot = document.getElementById('server-dot');
-  const label = document.getElementById('server-status-label');
-  if (!data) {
-    dot.className = 'status-dot error';
-    label.textContent = 'offline';
-    return;
-  }
-  const demo = data.connections.demo;
-  const live = data.connections.live;
-  const dConn = demo.connected;
-  const lConn = live.connected;
-  if (dConn && lConn) { dot.className = 'status-dot connected'; label.textContent = 'connected'; }
-  else if (dConn || lConn) { dot.className = 'status-dot partial'; label.textContent = 'partial'; }
-  else { dot.className = 'status-dot error'; label.textContent = 'offline'; }
+  const healthDot = document.getElementById('dot-health');
+  if (!data) { healthDot.className = 'diag-dot err'; return; }
+
+  const demo = data.connections?.demo;
+  const live = data.connections?.live;
+
+  healthDot.className = 'diag-dot ok';
+  document.getElementById('dot-demo').className = 'diag-dot ' + (demo?.connected ? 'ok' : 'err');
+  document.getElementById('dot-live').className = 'diag-dot ' + (live?.connected ? 'ok' : 'err');
 }
 
 /* ── WebSocket ─────────────────────────────────────────────────────────── */
@@ -85,10 +90,7 @@ function connectWebSocket() {
   State.ws = new WebSocket(protocol + '//' + location.host + '/ws/events');
 
   State.ws.onopen = () => {
-    const dot = document.getElementById('ws-dot');
-    const label = document.getElementById('ws-status-label');
-    dot.className = 'status-dot connected';
-    label.textContent = 'live';
+    document.getElementById('dot-ws').className = 'diag-dot ok';
     clearTimeout(State.wsReconnectTimer);
   };
 
@@ -100,18 +102,10 @@ function connectWebSocket() {
     } catch (_) {}
   };
 
-  State.ws.onerror = () => {
-    const dot = document.getElementById('ws-dot');
-    const label = document.getElementById('ws-status-label');
-    dot.className = 'status-dot error';
-    label.textContent = 'error';
-  };
+  State.ws.onerror = () => { document.getElementById('dot-ws').className = 'diag-dot err'; };
 
   State.ws.onclose = () => {
-    const dot = document.getElementById('ws-dot');
-    const label = document.getElementById('ws-status-label');
-    dot.className = 'status-dot error';
-    label.textContent = 'disconnected';
+    document.getElementById('dot-ws').className = 'diag-dot err';
     State.ws = null;
     State.wsReconnectTimer = setTimeout(connectWebSocket, 3000);
   };
@@ -120,70 +114,11 @@ function connectWebSocket() {
 function handleEvent(msg) {
   State.events.unshift(msg);
   if (State.events.length > State.maxEvents) State.events.length = State.maxEvents;
-
   if (msg.type === 'SPOT') updateSpotTicker(msg);
-  if (msg.type === 'TRADER_UPDATE' && String(msg.accountId) === String(State.selectedAccountId)) {
-    updateLiveStats(msg.data);
-  }
-
   renderEventEntry(msg);
-  State._notify('event', msg);
 }
 
-/* ── Spot Ticker ──────────────────────────────────────────────────────── */
-
-function updateSpotTicker(msg) {
-  const d = msg.data || {};
-  const name = d.symbolName || ('#' + d.symbolId);
-  State.spots[name] = { bid: d.bid, ask: d.ask, ts: msg.timestamp };
-  renderSpotTicker();
-}
-
-function renderSpotTicker() {
-  const el = document.getElementById('spot-ticker');
-  const entries = Object.entries(State.spots);
-  if (!entries.length) { el.innerHTML = ''; return; }
-  el.innerHTML = entries.map(([name, tick]) => {
-    const spread = tick.bid != null && tick.ask != null ? ((tick.ask - tick.bid) * 1e5).toFixed(1) : '';
-    return `<span class="ticker-item"><span class="symbol">${name}</span> <span class="bid">${tick.bid}</span> / <span class="ask">${tick.ask}</span> <span class="spread">${spread ? spread + 'pip' : ''}</span></span>`;
-  }).join('');
-}
-
-/* ── Live Stats Update ──────────────────────────────────────────────────── */
-
-function updateLiveStats(data) {
-  if (!data) return;
-  const md = State.tcpData ? State.tcpData.money_digits : 2;
-  const fmt = n => typeof n === 'number' ? n.toFixed(md) : '--';
-
-  if (data.balance != null) {
-    const el = document.getElementById('stat-balance');
-    el.textContent = fmt(data.balance);
-    flashTile('tile-balance');
-  }
-  if (data.equity != null) {
-    const el = document.getElementById('stat-equity');
-    el.textContent = fmt(data.equity);
-    flashTile('tile-equity');
-  }
-
-  if (data.balance != null && data.equity != null) {
-    const pnl = data.equity - data.balance;
-    const el = document.getElementById('stat-pnl');
-    el.textContent = fmt(pnl);
-    el.className = 'stat-value ' + (pnl >= 0 ? 'positive' : 'negative');
-    flashTile('tile-pnl', pnl >= 0);
-  }
-}
-
-function flashTile(id, positive) {
-  const el = document.getElementById(id);
-  el.classList.remove('flash-green', 'flash-red');
-  void el.offsetWidth; // reflow
-  el.classList.add(positive !== false ? 'flash-green' : 'flash-red');
-}
-
-/* ── Accounts ──────────────────────────────────────────────────────────── */
+/* ── Accounts ─────────────────────────────────────────────────────────────── */
 
 async function loadAccounts() {
   const div = document.getElementById('accounts-list');
@@ -191,9 +126,8 @@ async function loadAccounts() {
     const res = await api('/api/accounts-saved');
     State.accounts = res.accounts || [];
     renderAccounts();
-    populateTradeSelect();
   } catch (e) {
-    div.innerHTML = '<div class="error-box">Failed to load: ' + e.message + '</div>';
+    div.innerHTML = '<div class="error-box">Failed: ' + e.message + '</div>';
   }
 }
 
@@ -203,14 +137,12 @@ function renderAccounts() {
     div.innerHTML = '<div class="empty-state">No accounts. <strong>+ Add</strong> to connect.</div>';
     return;
   }
-
   const byCtId = {};
   for (const a of State.accounts) {
     const uid = a.userId || 'unknown';
     if (!byCtId[uid]) byCtId[uid] = [];
     byCtId[uid].push(a);
   }
-
   let html = '';
   for (const [uid, accs] of Object.entries(byCtId)) {
     html += `<div class="ctid-group"><div class="ctid-label">cTID ${uid}</div>`;
@@ -219,15 +151,15 @@ function renderAccounts() {
       const typeBadge = a.live === true ? '<span class="badge badge-live">LIVE</span>' :
                         a.live === false ? '<span class="badge badge-demo">DEMO</span>' : '';
       const broker = a.brokerName || a.brokerTitle || '--';
-      const currency = a.depositCurrency || '';
-      const leverage = a.leverage ? '1:' + a.leverage : '';
+      const cur = a.depositCurrency || '';
+      const lev = a.leverage ? '1:' + a.leverage : '';
       html += `<div class="account-row ${sel ? 'selected' : ''}" data-id="${a.accountId}" data-live="${a.live === true ? 1 : 0}">
         <div class="account-primary">
-          <div class="account-name">#${a.accountId} <span class="muted" style="font-size:0.72rem;">${a.accountNumber || ''}</span></div>
-          <div class="account-broker">${broker}${currency ? ' \u00B7 ' + currency : ''}${leverage ? ' \u00B7 ' + leverage : ''}</div>
+          <div class="account-name">#${a.accountId} <span class="muted" style="font-size:0.62rem;">${a.accountNumber || ''}</span></div>
+          <div class="account-broker">${broker}${cur ? ' · ' + cur : ''}${lev ? ' · ' + lev : ''}</div>
         </div>
-        <div style="display:flex;align-items:center;gap:4px;">${typeBadge}
-          <button class="btn btn-danger btn-small btn-remove" data-id="${a.accountId}" title="Remove">\u00D7</button>
+        <div style="display:flex;align-items:center;gap:3px;">${typeBadge}
+          <button class="btn btn-danger btn-xs btn-remove" data-id="${a.accountId}" title="Remove">✕</button>
         </div>
       </div>`;
     }
@@ -245,185 +177,369 @@ function bindAccountRows() {
     });
   });
   document.querySelectorAll('.btn-remove').forEach(btn => {
-    btn.addEventListener('click', (e) => {
+    btn.addEventListener('click', async (e) => {
       e.stopPropagation();
-      removeAccount(btn.dataset.id);
+      try {
+        const res = await api('/api/accounts/' + btn.dataset.id, 'DELETE');
+        if (res.removed) {
+          toast('Account #' + btn.dataset.id + ' removed.');
+          if (String(State.selectedAccountId) === String(btn.dataset.id)) {
+            State.selectedAccountId = null;
+            localStorage.removeItem(STORAGE_KEYS.ACCOUNT_ID);
+            localStorage.removeItem(STORAGE_KEYS.IS_LIVE);
+          }
+          await loadAccounts();
+        }
+      } catch (e) { toast('Remove failed: ' + e.message, 'error'); }
     });
   });
 }
 
-async function selectAccount(id, isLive) {
+function selectAccount(id, isLive) {
   State.selectedAccountId = id;
   State.selectedIsLive = isLive;
   localStorage.setItem(STORAGE_KEYS.ACCOUNT_ID, id);
   localStorage.setItem(STORAGE_KEYS.IS_LIVE, isLive ? '1' : '0');
   renderAccounts();
-  await fetchData();
+  const badge = document.getElementById('trade-env-badge');
+  badge.style.display = '';
+  badge.textContent = isLive ? 'LIVE' : 'DEMO';
+  badge.className = 'badge ' + (isLive ? 'badge-live' : 'badge-demo');
 }
 
-async function removeAccount(accountId) {
-  try {
-    const res = await api('/api/accounts/' + accountId, 'DELETE');
-    if (res.removed) {
-      toast('Account #' + accountId + ' removed.');
-      if (String(State.selectedAccountId) === String(accountId)) {
-        State.selectedAccountId = null;
-        State.tcpData = null;
-        localStorage.removeItem(STORAGE_KEYS.ACCOUNT_ID);
-        localStorage.removeItem(STORAGE_KEYS.IS_LIVE);
-        hideDataPanels();
-      }
-      await loadAccounts();
+/* ═══════════════════════════════════════════════════════════════════════════
+   TEST SUITE
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+function getTestConfig() {
+  return {
+    accountId: State.selectedAccountId ? parseInt(State.selectedAccountId) : null,
+    isLive: State.selectedIsLive,
+    symbolId: parseInt(document.getElementById('cfg-symbol').value) || 1,
+    volume: parseFloat(document.getElementById('cfg-volume').value) || 0.01,
+    period: document.getElementById('cfg-period').value,
+    dryRun: document.getElementById('cfg-dry-run').checked,
+  };
+}
+
+const TESTS = {
+  infra: [
+    { id: 'health', name: 'Server Health', method: 'GET', endpoint: '/health', group: 'grid-infra', needsAccount: false,
+      run: async () => { return await api('/health'); },
+      validate: (d) => d && typeof d === 'object', },
+    { id: 'metrics', name: 'Server Metrics', method: 'GET', endpoint: '/metrics', group: 'grid-infra', needsAccount: false,
+      run: async () => { return await api('/metrics'); },
+      validate: (d) => d && typeof d === 'object', },
+    { id: 'accounts-saved', name: 'Account Store', method: 'GET', endpoint: '/api/accounts-saved', group: 'grid-infra', needsAccount: false,
+      run: async () => { return await api('/api/accounts-saved'); },
+      validate: (d) => Array.isArray(d.accounts), },
+    { id: 'ws-connect', name: 'WebSocket', method: 'WS', endpoint: '/ws/events', group: 'grid-infra', needsAccount: false,
+      run: async () => {
+        return new Promise((resolve, reject) => {
+          const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+          const ws = new WebSocket(proto + '//' + location.host + '/ws/events');
+          const timer = setTimeout(() => { ws.close(); reject(new Error('timeout')); }, 5000);
+          ws.onopen = () => { clearTimeout(timer); ws.close(); resolve({ connected: true }); };
+          ws.onerror = () => { clearTimeout(timer); reject(new Error('connection failed')); };
+        });
+      },
+      validate: (d) => d && d.connected === true, },
+  ],
+  connection: [
+    { id: 'connect-all', name: 'Connect All', method: 'POST', endpoint: '/api/connect-all', group: 'grid-connection', needsAccount: false,
+      run: async () => { return await api('/api/connect-all', 'POST', {}); },
+      validate: (d) => d && (typeof d.demo_connected === 'boolean'), },
+    { id: 'account-snapshot', name: 'Account Snapshot', method: 'POST', endpoint: '/api/data', group: 'grid-connection', needsAccount: true,
+      run: async (cfg) => { return await api('/api/data', 'POST', { account_id: cfg.accountId, is_live: cfg.isLive }); },
+      validate: (d) => d && d.tcp, },
+  ],
+  market: [
+    { id: 'historical-bars', name: 'Historical Bars', method: 'POST', endpoint: '/api/historical-bars', group: 'grid-market', needsAccount: true,
+      run: async (cfg) => {
+        const to = Math.floor(Date.now() / 1000);
+        const from = to - 86400;
+        return await api('/api/historical-bars', 'POST', {
+          account_id: cfg.accountId, symbol_id: cfg.symbolId,
+          period: cfg.period, from_timestamp: from, to_timestamp: to, count: 10, is_live: cfg.isLive
+        });
+      },
+      validate: (d) => d && Array.isArray(d.bars), },
+    { id: 'historical-ticks', name: 'Historical Ticks', method: 'POST', endpoint: '/api/historical-ticks', group: 'grid-market', needsAccount: true,
+      run: async (cfg) => {
+        const to = Math.floor(Date.now() / 1000);
+        const from = to - 3600;
+        return await api('/api/historical-ticks', 'POST', {
+          account_id: cfg.accountId, symbol_id: cfg.symbolId,
+          from_timestamp: from, to_timestamp: to, quote_type: 1, is_live: cfg.isLive
+        });
+      },
+      validate: (d) => d && Array.isArray(d.ticks), },
+    { id: 'subscribe-spots', name: 'Subscribe Spots', method: 'POST', endpoint: '/api/subscribe-spots', group: 'grid-market', needsAccount: true,
+      run: async (cfg) => { return await api('/api/subscribe-spots', 'POST', { account_id: cfg.accountId, symbol_ids: [cfg.symbolId], is_live: cfg.isLive }); },
+      validate: (d) => d && d.subscribed === true, },
+    { id: 'symbol-categories', name: 'Symbol Categories', method: 'POST', endpoint: '/api/symbol-categories', group: 'grid-market', needsAccount: true,
+      run: async (cfg) => { return await api('/api/symbol-categories', 'POST', { account_id: cfg.accountId, is_live: cfg.isLive }); },
+      validate: (d) => d && Array.isArray(d.categories), },
+    { id: 'assets', name: 'Asset List', method: 'POST', endpoint: '/api/assets', group: 'grid-market', needsAccount: true,
+      run: async (cfg) => { return await api('/api/assets', 'POST', { account_id: cfg.accountId, is_live: cfg.isLive }); },
+      validate: (d) => d && Array.isArray(d.assets), },
+  ],
+  risk: [
+    { id: 'expected-margin', name: 'Expected Margin', method: 'POST', endpoint: '/api/expected-margin', group: 'grid-risk', needsAccount: true,
+      run: async (cfg) => { return await api('/api/expected-margin', 'POST', { account_id: cfg.accountId, symbol_id: cfg.symbolId, volume_lots: cfg.volume, is_live: cfg.isLive }); },
+      validate: (d) => d && Array.isArray(d.margin), },
+    { id: 'unrealized-pnl', name: 'Unrealized PnL', method: 'POST', endpoint: '/api/unrealized-pnl', group: 'grid-risk', needsAccount: true,
+      run: async (cfg) => { return await api('/api/unrealized-pnl', 'POST', { account_id: cfg.accountId, is_live: cfg.isLive }); },
+      validate: (d) => d && Array.isArray(d.positionUnrealizedPnL), },
+    { id: 'margin-calls', name: 'Margin Calls', method: 'POST', endpoint: '/api/margin-calls', group: 'grid-risk', needsAccount: true,
+      run: async (cfg) => { return await api('/api/margin-calls', 'POST', { account_id: cfg.accountId, is_live: cfg.isLive }); },
+      validate: (d) => d && Array.isArray(d.margin_calls), },
+    { id: 'cash-flow', name: 'Cash Flow', method: 'POST', endpoint: '/api/cash-flow', group: 'grid-risk', needsAccount: true,
+      run: async (cfg) => {
+        const to = Math.floor(Date.now() / 1000);
+        const from = to - 30 * 86400;
+        return await api('/api/cash-flow', 'POST', { account_id: cfg.accountId, from_timestamp: from, to_timestamp: to, is_live: cfg.isLive });
+      },
+      validate: (d) => d && Array.isArray(d.deposit_withdraw), },
+  ],
+  orders: [
+    { id: 'deal-list', name: 'Deal List', method: 'POST', endpoint: '/api/deal-list', group: 'grid-orders', needsAccount: true,
+      run: async (cfg) => { return await api('/api/deal-list', 'POST', { account_id: cfg.accountId, position_id: 0, is_live: cfg.isLive }); },
+      validate: (d) => d && Array.isArray(d.deals), },
+    { id: 'order-list', name: 'Order List', method: 'POST', endpoint: '/api/order-list', group: 'grid-orders', needsAccount: true,
+      run: async (cfg) => { return await api('/api/order-list', 'POST', { account_id: cfg.accountId, position_id: 0, is_live: cfg.isLive }); },
+      validate: (d) => d && Array.isArray(d.orders), },
+  ],
+  trading: [
+    { id: 'market-buy', name: 'Market Buy', method: 'POST', endpoint: '/api/trade', group: 'grid-trading', needsAccount: true, destructive: true,
+      run: async (cfg) => {
+        if (cfg.dryRun) throw new Error('DRY RUN — skipped');
+        return await api('/api/trade', 'POST', {
+          account_ids: [cfg.accountId], symbol_id: cfg.symbolId,
+          order_type: 'MARKET', trade_side: 'BUY', volume_lots: cfg.volume, label: 'debug-console'
+        });
+      },
+      validate: (d) => d && Array.isArray(d.results), },
+    { id: 'market-sell', name: 'Market Sell', method: 'POST', endpoint: '/api/trade', group: 'grid-trading', needsAccount: true, destructive: true,
+      run: async (cfg) => {
+        if (cfg.dryRun) throw new Error('DRY RUN — skipped');
+        return await api('/api/trade', 'POST', {
+          account_ids: [cfg.accountId], symbol_id: cfg.symbolId,
+          order_type: 'MARKET', trade_side: 'SELL', volume_lots: cfg.volume, label: 'debug-console'
+        });
+      },
+      validate: (d) => d && Array.isArray(d.results), },
+  ],
+};
+
+function getAllTests() {
+  return Object.values(TESTS).flat();
+}
+
+function renderTestCards() {
+  for (const [cat, tests] of Object.entries(TESTS)) {
+    const grid = document.getElementById(tests[0].group);
+    if (!grid || grid.children.length > 0) continue; // already rendered
+
+    let html = '';
+    for (const t of tests) {
+      const result = State.testResults[t.id];
+      const status = result ? result.status : 'pending';
+      const badgeClass = status === 'pass' ? 'badge-pass' : status === 'fail' ? 'badge-fail' : status === 'skip' ? 'badge-skip' : status === 'running' ? 'badge-run' : 'badge-idle';
+      const statusLabel = status === 'pass' ? 'PASS' : status === 'fail' ? 'FAIL' : status === 'skip' ? 'SKIP' : status === 'running' ? 'RUN' : 'IDLE';
+      const timeStr = result ? result.time + 'ms' : '--';
+
+      html += `<div class="test-card status-${status}" data-test="${t.id}" title="Click for detail">
+        <div class="tc-top">
+          <span class="tc-name">${t.name}</span>
+          <span class="tc-badge badge ${badgeClass}">${statusLabel}</span>
+        </div>
+        <div class="tc-endpoint">${t.method} ${t.endpoint}${t.destructive ? ' ⚠' : ''}</div>
+        <div class="tc-bottom">
+          <span class="tc-time">${timeStr}</span>
+          <span class="tc-status s-${status}">${result?.message || ''}</span>
+        </div>
+      </div>`;
     }
-  } catch (e) { toast('Remove failed: ' + e.message, 'error'); }
+    grid.innerHTML = html;
+  }
+  bindTestCards();
 }
 
-function hideDataPanels() {
-  const noAcct = document.getElementById('no-account-state');
-  noAcct.style.display = 'block';
-  noAcct.innerHTML = 'Select an account from the sidebar to view trading data.';
-  document.getElementById('summary-stats').style.display = 'none';
-  document.getElementById('data-panel').style.display = 'none';
-}
-
-async function reconnectAccount() {
-  location.href = '/api/connect';
-}
-
-/* ── Data Fetch ────────────────────────────────────────────────────────── */
-
-async function fetchData() {
-  const id = State.selectedAccountId;
-  if (!id) return;
-
-  document.getElementById('no-account-state').style.display = 'none';
-  document.getElementById('summary-stats').style.display = '';
-  document.getElementById('data-panel').style.display = '';
-
-  // Show loading in stat tiles
-  ['stat-balance', 'stat-equity', 'stat-pnl', 'stat-leverage', 'stat-currency', 'stat-broker'].forEach(s => {
-    document.getElementById(s).textContent = '...';
-    document.getElementById(s).className = 'stat-value';
+function bindTestCards() {
+  document.querySelectorAll('.test-card').forEach(card => {
+    card.addEventListener('click', () => {
+      const testId = card.dataset.test;
+      showTestDetail(testId);
+    });
   });
+}
 
+function updateTestCard(testId, result) {
+  const card = document.querySelector(`.test-card[data-test="${testId}"]`);
+  if (!card) return;
+
+  const status = result.status;
+  const badgeClass = status === 'pass' ? 'badge-pass' : status === 'fail' ? 'badge-fail' : status === 'skip' ? 'badge-skip' : status === 'running' ? 'badge-run' : 'badge-idle';
+  const statusLabel = status === 'pass' ? 'PASS' : status === 'fail' ? 'FAIL' : status === 'skip' ? 'SKIP' : status === 'running' ? 'RUN' : 'IDLE';
+
+  card.className = 'test-card status-' + status;
+  card.querySelector('.tc-badge').className = 'tc-badge badge ' + badgeClass;
+  card.querySelector('.tc-badge').textContent = statusLabel;
+  card.querySelector('.tc-time').textContent = result.time + 'ms';
+  card.querySelector('.tc-status').className = 'tc-status s-' + status;
+  card.querySelector('.tc-status').textContent = result.message || '';
+}
+
+function updateSummary() {
+  const results = Object.values(State.testResults);
+  const total = getAllTests().length;
+  const pass = results.filter(r => r.status === 'pass').length;
+  const fail = results.filter(r => r.status === 'fail').length;
+  const skip = results.filter(r => r.status === 'skip').length;
+  const totalTime = results.reduce((s, r) => s + r.time, 0);
+
+  document.getElementById('sum-total').textContent = total;
+  document.getElementById('sum-pass').textContent = pass;
+  document.getElementById('sum-fail').textContent = fail;
+  document.getElementById('sum-skip').textContent = skip;
+  document.getElementById('sum-time').textContent = totalTime + 'ms';
+
+  const done = pass + fail + skip;
+  const pct = total > 0 ? (done / total * 100) : 0;
+  document.getElementById('sum-bar').style.width = pct + '%';
+  document.getElementById('sum-bar').style.background = fail > 0 ? 'var(--red)' : skip > 0 ? 'var(--amber)' : 'var(--green)';
+}
+
+async function runSingleTest(testDef) {
+  const cfg = getTestConfig();
+  const result = { status: 'running', time: 0, data: null, error: null, message: '' };
+  State.testResults[testDef.id] = result;
+  updateTestCard(testDef.id, result);
+
+  if (testDef.needsAccount && !cfg.accountId) {
+    result.status = 'skip';
+    result.message = 'No account';
+    result.time = 0;
+    State.testResults[testDef.id] = result;
+    updateTestCard(testDef.id, result);
+    return result;
+  }
+
+  const start = performance.now();
   try {
-    const res = await fetch('/api/data', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        account_id: parseInt(id), is_live: State.selectedIsLive
-      })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      if (res.status === 401 && (data.error === 'INVALID_TOKEN' || data.description)) {
-        document.getElementById('no-account-state').style.display = 'block';
-        document.getElementById('summary-stats').style.display = 'none';
-        document.getElementById('data-panel').style.display = 'none';
-        document.getElementById('no-account-state').innerHTML =
-          '<div class="error-box" style="margin-bottom:8px;">Token expired or invalid for account #' + id + '.</div>' +
-          '<button class="btn btn-primary" onclick="reconnectAccount()">Re-authenticate</button>';
-        toast('Token expired — re-authenticate to continue.', 'error');
-        return;
-      }
-      throw new Error(data.error || data.detail || ('HTTP ' + res.status));
+    const data = await testDef.run(cfg);
+    const elapsed = Math.round(performance.now() - start);
+    const valid = testDef.validate(data);
+    result.status = valid ? 'pass' : 'fail';
+    result.time = elapsed;
+    result.data = data;
+    result.message = valid ? 'OK' : 'Validation failed';
+  } catch (err) {
+    const elapsed = Math.round(performance.now() - start);
+    const msg = err.message || 'Unknown error';
+    if (msg.includes('DRY RUN')) {
+      result.status = 'skip';
+      result.message = 'Dry run';
+    } else {
+      result.status = 'fail';
+      result.error = msg;
+      result.message = msg.length > 40 ? msg.slice(0, 37) + '...' : msg;
     }
-    State.tcpData = data.tcp || {};
-    renderSummaryStats(State.tcpData);
-    renderTabbedData(State.tcpData);
-  } catch (e) {
-    ['stat-balance', 'stat-equity', 'stat-pnl'].forEach(s => {
-      document.getElementById(s).textContent = 'ERR';
-    });
-    toast('Data fetch failed: ' + e.message, 'error');
+    result.time = elapsed;
   }
+  State.testResults[testDef.id] = result;
+  updateTestCard(testDef.id, result);
+  updateSummary();
+  return result;
 }
 
-function renderSummaryStats(d) {
-  if (!d) return;
-  const md = d.money_digits || 2;
-  const fmt = n => typeof n === 'number' ? n.toFixed(md) : '--';
-  const pnl = (d.equity || 0) - (d.balance || 0);
+async function runTestSuite(categories) {
+  if (State.runningTests) { toast('Tests already running', 'error'); return; }
+  State.runningTests = true;
 
-  setText('stat-balance', fmt(d.balance));
-  setText('stat-equity', fmt(d.equity));
+  const allTests = categories.flatMap(cat => TESTS[cat] || []);
+  document.getElementById('btn-run-all').disabled = true;
+  document.getElementById('btn-run-infra').disabled = true;
 
-  const pnlEl = document.getElementById('stat-pnl');
-  pnlEl.textContent = fmt(pnl);
-  pnlEl.className = 'stat-value ' + (pnl >= 0 ? 'positive' : 'negative');
+  // Reset results
+  for (const t of allTests) {
+    State.testResults[t.id] = { status: 'pending', time: 0, data: null, error: null, message: '' };
+    updateTestCard(t.id, State.testResults[t.id]);
+  }
+  updateSummary();
 
-  setText('stat-leverage', d.leverage ? d.leverage + ':1' : '--');
-  setText('stat-currency', d.currency || '--');
-  setText('stat-broker', d.broker_name || '--');
+  const suiteStart = performance.now();
+  let passCount = 0, failCount = 0, skipCount = 0;
+
+  for (const testDef of allTests) {
+    const result = await runSingleTest(testDef);
+    if (result.status === 'pass') passCount++;
+    else if (result.status === 'fail') failCount++;
+    else skipCount++;
+  }
+
+  const suiteTime = Math.round(performance.now() - suiteStart);
+  toast(`Suite done: ${passCount} pass, ${failCount} fail, ${skipCount} skip (${suiteTime}ms)`, failCount > 0 ? 'error' : 'success');
+
+  State.runningTests = false;
+  document.getElementById('btn-run-all').disabled = false;
+  document.getElementById('btn-run-infra').disabled = false;
 }
 
-function setText(id, text) { document.getElementById(id).textContent = text; }
+function showTestDetail(testId) {
+  const testDef = getAllTests().find(t => t.id === testId);
+  const result = State.testResults[testId];
+  if (!testDef) return;
 
-/* ── Tabbed Data ───────────────────────────────────────────────────────── */
+  const panel = document.getElementById('detail-panel');
+  const title = document.getElementById('detail-title');
+  const body = document.getElementById('detail-body');
 
-function renderTabbedData(d) {
-  if (!d) return;
-  const md = d.money_digits || 2;
-  const fmt = n => typeof n === 'number' ? n.toFixed(md) : '--';
+  title.textContent = `${testDef.method} ${testDef.endpoint} — ${testDef.name}`;
+  panel.style.display = '';
 
-  // Positions
-  const pos = d.positions || [];
-  document.getElementById('count-positions').textContent = pos.length;
-  if (pos.length) {
-    let h = '<table class="data-table"><thead><tr><th>Symbol</th><th>Side</th><th>Volume</th><th>Open</th><th>SL</th><th>TP</th><th>Swap</th><th>Comm</th></tr></thead><tbody>';
-    for (const p of pos) {
-      h += `<tr><td class="col-symbol">${p.symbol}</td><td><span class="badge badge-${p.side.toLowerCase()}">${p.side}</span></td><td>${p.volume_lots}</td><td>${fmt(p.open_price)}</td><td>${p.stop_loss ? fmt(p.stop_loss) : '--'}</td><td>${p.take_profit ? fmt(p.take_profit) : '--'}</td><td>${fmt(p.swap)}</td><td>${fmt(p.commission)}</td></tr>`;
-    }
-    h += '</tbody></table>';
-    document.getElementById('tab-positions').innerHTML = h;
+  let html = '';
+  if (!result || result.status === 'pending') {
+    html = '<span class="d-null">Not yet executed. Click "Run All Tests" or wait for auto-run.</span>';
   } else {
-    document.getElementById('tab-positions').innerHTML = '<div class="empty-state">No open positions.</div>';
-  }
-
-  // Pending Orders
-  const pend = d.pending_orders || [];
-  document.getElementById('count-pending').textContent = pend.length;
-  if (pend.length) {
-    let h = '<table class="data-table"><thead><tr><th>Symbol</th><th>Side</th><th>Type</th><th>Volume</th><th>Limit</th><th>Stop</th><th>SL</th><th>TP</th></tr></thead><tbody>';
-    for (const o of pend) {
-      h += `<tr><td class="col-symbol">${o.symbol}</td><td><span class="badge badge-${o.side.toLowerCase()}">${o.side}</span></td><td>${o.order_type}</td><td>${o.volume_lots}</td><td>${o.limit_price ? fmt(o.limit_price) : '--'}</td><td>${o.stop_price ? fmt(o.stop_price) : '--'}</td><td>${o.stop_loss ? fmt(o.stop_loss) : '--'}</td><td>${o.take_profit ? fmt(o.take_profit) : '--'}</td></tr>`;
+    html += `<div><span class="d-key">Status:</span> <span class="d-${result.status === 'pass' ? 'bool-true' : result.status === 'fail' ? 'bool-false' : 'null'}">${result.status.toUpperCase()}</span></div>`;
+    html += `<div><span class="d-key">Time:</span> <span class="d-num">${result.time}ms</span></div>`;
+    if (result.error) {
+      html += `<div><span class="d-key">Error:</span> <span class="d-bool-false">${escHtml(result.error)}</span></div>`;
     }
-    h += '</tbody></table>';
-    document.getElementById('tab-pending').innerHTML = h;
-  } else {
-    document.getElementById('tab-pending').innerHTML = '<div class="empty-state">No pending orders.</div>';
+    html += `<div style="margin-top:var(--sp-md);"><span class="d-key">Response:</span></div>`;
+    html += `<div>${syntaxHighlight(result.data)}</div>`;
   }
+  body.innerHTML = html;
+  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
 
-  // Deals
-  const deals = d.deals_24h || [];
-  document.getElementById('count-deals').textContent = deals.length;
-  if (deals.length) {
-    let h = '<table class="data-table"><thead><tr><th>Symbol</th><th>Side</th><th>Volume</th><th>Price</th><th>Comm</th><th>Status</th></tr></thead><tbody>';
-    for (const dl of deals) {
-      h += `<tr><td class="col-symbol">${dl.symbol}</td><td><span class="badge badge-${dl.side.toLowerCase()}">${dl.side}</span></td><td>${dl.volume}</td><td>${fmt(dl.price)}</td><td>${fmt(dl.commission)}</td><td>${dl.status}</td></tr>`;
-    }
-    h += '</tbody></table>';
-    document.getElementById('tab-deals').innerHTML = h;
-  } else {
-    document.getElementById('tab-deals').innerHTML = '<div class="empty-state">No deals in last 24h.</div>';
+function escHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function syntaxHighlight(obj, depth = 0) {
+  if (obj === null) return '<span class="d-null">null</span>';
+  if (obj === undefined) return '<span class="d-null">undefined</span>';
+  if (typeof obj === 'boolean') return `<span class="d-bool-${obj}">${obj}</span>`;
+  if (typeof obj === 'number') return `<span class="d-num">${obj}</span>`;
+  if (typeof obj === 'string') return `<span class="d-str">"${escHtml(obj.length > 200 ? obj.slice(0, 200) + '...' : obj)}"</span>`;
+
+  if (Array.isArray(obj)) {
+    if (obj.length === 0) return '<span class="d-null">[]</span>';
+    const preview = obj.slice(0, 5).map(item => '  '.repeat(depth + 1) + syntaxHighlight(item, depth + 1)).join(',\n');
+    const suffix = obj.length > 5 ? `\n${'  '.repeat(depth + 1)}<span class="d-null">... ${obj.length - 5} more items</span>` : '';
+    return `[\n${preview}${obj.length > 1 ? ',' : ''}${suffix}\n${'  '.repeat(depth)}]`;
   }
-
-  // Order History
-  const hist = d.orders_24h || [];
-  document.getElementById('count-history').textContent = hist.length;
-  if (hist.length) {
-    let h = '<table class="data-table"><thead><tr><th>Symbol</th><th>Side</th><th>Type</th><th>Volume</th><th>Status</th></tr></thead><tbody>';
-    for (const o of hist) {
-      h += `<tr><td class="col-symbol">${o.symbol}</td><td><span class="badge badge-${o.side.toLowerCase()}">${o.side}</span></td><td>${o.order_type}</td><td>${o.volume_lots}</td><td>${o.status}</td></tr>`;
-    }
-    h += '</tbody></table>';
-    document.getElementById('tab-history').innerHTML = h;
-  } else {
-    document.getElementById('tab-history').innerHTML = '<div class="empty-state">No orders in last 24h.</div>';
+  if (typeof obj === 'object') {
+    const keys = Object.keys(obj);
+    if (keys.length === 0) return '<span class="d-null">{}</span>';
+    const lines = keys.slice(0, 20).map(k => `${'  '.repeat(depth + 1)}<span class="d-key">${escHtml(k)}</span>: ${syntaxHighlight(obj[k], depth + 1)}`).join(',\n');
+    const suffix = keys.length > 20 ? `\n${'  '.repeat(depth + 1)}<span class="d-null">... ${keys.length - 20} more keys</span>` : '';
+    return `{\n${lines}${keys.length > 1 ? ',' : ''}${suffix}\n${'  '.repeat(depth)}}`;
   }
-
-  // Raw JSON
-  document.getElementById('tab-raw').innerHTML = '<pre class="raw-json">' + JSON.stringify(d, null, 2) + '</pre>';
+  return escHtml(String(obj));
 }
 
 /* ── Event Rendering ───────────────────────────────────────────────────── */
@@ -432,14 +548,11 @@ function renderEventEntry(msg) {
   const log = document.getElementById('event-log');
   const empty = log.querySelector('.event-empty');
   if (empty) empty.remove();
-
-  // Check filters
   if (!eventMatchesFilter(msg)) return;
 
   const flashClass = msg.type === 'SPOT' ? 'flash-spot' :
                     msg.type === 'EXECUTION' ? 'flash-exec' :
-                    msg.type === 'ORDER_ERROR' ? 'flash-error' :
-                    msg.type === 'TRADER_UPDATE' ? 'flash-update' : '';
+                    msg.type === 'ORDER_ERROR' ? 'flash-error' : '';
 
   const line = document.createElement('div');
   line.className = 'event-entry type-' + msg.type + ' ' + flashClass;
@@ -459,8 +572,7 @@ function renderEventEntry(msg) {
     </div>
     <div class="event-summary">${formatSummary(msg)}</div>
     <div class="event-raw-toggle" data-raw="false">raw</div>
-    <pre class="event-raw">${JSON.stringify(msg.data, null, 2)}</pre>
-  `;
+    <pre class="event-raw">${JSON.stringify(msg.data, null, 2)}</pre>`;
 
   log.prepend(line);
   updateEventCount();
@@ -483,9 +595,9 @@ function formatSummary(msg) {
 
 function updateEventCount() {
   const total = State.events.length;
-  const filtered = getFilteredEvents().length;
-  document.getElementById('event-count-label').textContent =
-    filtered === total ? total + ' events' : filtered + ' / ' + total + ' events';
+  const filtered = State.events.filter(eventMatchesFilter).length;
+  document.getElementById('event-count').textContent =
+    filtered === total ? total : filtered + '/' + total;
 }
 
 function eventMatchesFilter(msg) {
@@ -496,187 +608,77 @@ function eventMatchesFilter(msg) {
   return true;
 }
 
-function getFilteredEvents() {
-  return State.events.filter(eventMatchesFilter);
-}
-
-function reRenderFilteredEvents() {
-  const log = document.getElementById('event-log');
-  const entries = log.querySelectorAll('.event-entry');
-  const filtered = getFilteredEvents();
-  const filteredIds = new Set(filtered.map(e =>
-    (e.timestamp || 0) + '_' + e.accountId + '_' + e.type
-  ));
-
-  entries.forEach(el => {
-    const matches = filteredIds.has(
-      (parseFloat(el.querySelector('.event-time')?.textContent) || 0) + '_' +
-      (el.dataset.acct || '') + '_' + (el.dataset.type || '')
-    );
-    // Simpler: just show/hide based on filter match
-    const fakeMsg = { type: el.dataset.type, environment: el.dataset.env, accountId: el.dataset.acct };
-    el.style.display = eventMatchesFilter(fakeMsg) ? '' : 'none';
-  });
-
-  updateEventCount();
-}
-
 /* ── Trade ──────────────────────────────────────────────────────────────── */
-
-function populateTradeSelect() {
-  const sel = document.getElementById('trade-accounts');
-  sel.innerHTML = '';
-  for (const a of State.accounts) {
-    const opt = document.createElement('option');
-    opt.value = a.accountId;
-    opt.textContent = `#${a.accountId} ${a.brokerName || ''} ${a.live ? '[LIVE]' : '[DEMO]'}`;
-    sel.appendChild(opt);
-  }
-}
 
 async function placeTrade(side) {
   const all = document.getElementById('trade-all').checked;
-  const sel = document.getElementById('trade-accounts');
-  const accountIds = all ? 'all' : Array.from(sel.selectedOptions).map(o => parseInt(o.value));
-  const symbolId = parseInt(document.getElementById('trade-symbol').value);
-  const volume = parseFloat(document.getElementById('trade-volume').value) || 0;
+  const id = State.selectedAccountId;
+  if (!id) { toast('Select an account first.', 'error'); return; }
 
-  if (!all && !accountIds.length) { toast('Select at least one account.', 'error'); return; }
-  if (volume <= 0) { toast('Volume must be > 0.', 'error'); return; }
+  const volume = parseFloat(document.getElementById('cfg-volume').value) || 0.01;
+  const symbolId = parseInt(document.getElementById('cfg-symbol').value) || 1;
+  const accountIds = all ? 'all' : [parseInt(id)];
 
-  // Confirm for live accounts
-  if (!all) {
-    const hasLive = Array.from(sel.selectedOptions).some(o => {
-      const acc = State.accounts.find(a => String(a.accountId) === o.value);
-      return acc && acc.live;
-    });
-    if (hasLive && !confirm('You are placing a ' + side + ' order on a LIVE account. Continue?')) return;
+  if (State.selectedIsLive) {
+    const ok = confirm(`LIVE ${side} order on #${id} for ${volume} lots of #${symbolId}. Continue?`);
+    if (!ok) return;
   }
 
   const resDiv = document.getElementById('trade-result');
-  resDiv.innerHTML = '<span class="loading-spinner"></span>Submitting...';
+  resDiv.innerHTML = '<span class="spinner"></span> Submitting...';
 
   try {
     const res = await api('/api/trade', 'POST', {
-      account_ids: accountIds,
-      symbol_id: symbolId,
-      order_type: 'MARKET',
-      trade_side: side,
-      volume_lots: volume,
-      label: 'dashboard'
+      account_ids: accountIds, symbol_id: symbolId,
+      order_type: 'MARKET', trade_side: side, volume_lots: volume, label: 'debug-console'
     });
     const ok = res.results.filter(r => r.success).length;
     const fail = res.results.filter(r => !r.success).length;
-    if (fail) {
-      resDiv.innerHTML = '<div class="error-box">' + ok + ' accepted, ' + fail + ' failed.</div><pre class="raw-json" style="margin-top:0.5rem;">' + JSON.stringify(res, null, 2) + '</pre>';
-    } else {
-      resDiv.innerHTML = '<div class="text-green" style="font-size:0.85rem;">' + ok + ' order(s) accepted.</div>';
-    }
-    toast(side + ' sent to ' + ok + ' account(s).', fail ? 'error' : 'success');
+    resDiv.innerHTML = fail
+      ? `<div class="error-box">${ok} ok, ${fail} fail</div>`
+      : `<div class="text-green">${ok} accepted</div>`;
+    toast(`${side} → ${ok} account(s)`, fail ? 'error' : 'success');
   } catch (e) {
-    resDiv.innerHTML = '<div class="error-box">' + e.message + '</div>';
+    resDiv.innerHTML = `<div class="error-box">${e.message}</div>`;
     toast('Trade failed.', 'error');
   }
 }
 
-async function connectAllAccounts() {
-  try {
-    const res = await api('/api/connect-all', 'POST');
-    toast('Demo: ' + res.demo_accounts.length + ', Live: ' + res.live_accounts.length);
-  } catch (e) { toast('Connect failed: ' + e.message, 'error'); }
-}
-
-async function subscribeSpots() {
-  const id = State.selectedAccountId;
-  if (!id) { toast('Select an account first.', 'error'); return; }
-  try {
-    await api('/api/subscribe-spots', 'POST', {
-      account_id: parseInt(id), symbol_ids: [1], is_live: State.selectedIsLive
-    });
-    toast('Subscribed to EURUSD.');
-    if (State.ws && State.ws.readyState === WebSocket.OPEN) {
-      State.ws.send(JSON.stringify({
-        action: 'subscribe_spots',
-        account_id: parseInt(id),
-        symbol_ids: [1],
-        is_live: State.selectedIsLive
-      }));
-    }
-  } catch (e) { toast('Subscribe failed: ' + e.message, 'error'); }
-}
-
-/* ── Event Bindings ────────────────────────────────────────────────────── */
+/* ── UI Bindings ────────────────────────────────────────────────────────── */
 
 function bindUI() {
-  // Add account
   document.getElementById('btn-add-account').addEventListener('click', () => {
     const btn = document.getElementById('btn-add-account');
-    btn.disabled = true;
-    btn.textContent = '…';
+    btn.disabled = true; btn.textContent = '…';
     location.href = '/api/connect?redirecting=1';
   });
 
-  // Trade buttons
+  document.getElementById('btn-run-all').addEventListener('click', () => runTestSuite(Object.keys(TESTS)));
+  document.getElementById('btn-run-infra').addEventListener('click', () => runTestSuite(['infra']));
+  document.getElementById('btn-close-detail').addEventListener('click', () => {
+    document.getElementById('detail-panel').style.display = 'none';
+  });
+
   document.getElementById('btn-buy').addEventListener('click', () => placeTrade('BUY'));
   document.getElementById('btn-sell').addEventListener('click', () => placeTrade('SELL'));
-  document.getElementById('btn-connect-all').addEventListener('click', connectAllAccounts);
-  document.getElementById('btn-subscribe').addEventListener('click', subscribeSpots);
-
-  // Trade all checkbox
-  const tradeAll = document.getElementById('trade-all');
-  const tradeWrap = document.getElementById('trade-accounts-wrap');
-  const tradeSel = document.getElementById('trade-accounts');
-  const countBadge = document.getElementById('trade-count');
-
-  tradeAll.addEventListener('change', () => {
-    tradeWrap.style.display = tradeAll.checked ? 'none' : '';
-    updateTradeCount();
-  });
-
-  tradeSel.addEventListener('change', updateTradeCount);
-  tradeAll.addEventListener('change', updateTradeCount);
-
-  function updateTradeCount() {
-    if (tradeAll.checked) {
-      countBadge.style.display = '';
-      countBadge.textContent = State.accounts.length;
-    } else {
-      const n = tradeSel.selectedOptions.length;
-      countBadge.style.display = n > 0 ? '' : 'none';
-      countBadge.textContent = n;
-    }
-  }
-
-  // Tabs
-  document.getElementById('data-tabs').addEventListener('click', (e) => {
-    const tab = e.target.closest('.tab');
-    if (!tab) return;
-    document.querySelectorAll('#data-tabs .tab').forEach(t => t.classList.remove('active'));
-    document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-    tab.classList.add('active');
-    document.getElementById('tab-' + tab.dataset.tab).classList.add('active');
-  });
 
   // Event filters
   document.getElementById('filter-type').addEventListener('change', (e) => {
-    State.filters.type = e.target.value;
-    reRenderFilteredEvents();
+    State.filters.type = e.target.value; reRenderFilteredEvents();
   });
   document.getElementById('filter-env').addEventListener('change', (e) => {
-    State.filters.env = e.target.value;
-    reRenderFilteredEvents();
+    State.filters.env = e.target.value; reRenderFilteredEvents();
   });
   document.getElementById('filter-acct').addEventListener('input', (e) => {
-    State.filters.acct = e.target.value.trim();
-    reRenderFilteredEvents();
+    State.filters.acct = e.target.value.trim(); reRenderFilteredEvents();
   });
   document.getElementById('btn-clear-events').addEventListener('click', () => {
     State.events = [];
-    document.getElementById('event-log').innerHTML = '<div class="event-empty">Event log cleared.</div>';
+    document.getElementById('event-log').innerHTML = '<div class="event-empty">Cleared.</div>';
     updateEventCount();
   });
 
-  // Raw toggle delegation
+  // Raw toggle
   document.getElementById('event-log').addEventListener('click', (e) => {
     if (e.target.classList.contains('event-raw-toggle')) {
       const pre = e.target.nextElementSibling;
@@ -689,10 +691,17 @@ function bindUI() {
   const typeSelect = document.getElementById('filter-type');
   ['SPOT', 'EXECUTION', 'TRADER_UPDATE', 'MARGIN', 'ORDER_ERROR', 'ACCOUNT_AUTH', 'ACCOUNT_DISCONNECT', 'TOKEN_INVALIDATED'].forEach(t => {
     const opt = document.createElement('option');
-    opt.value = t;
-    opt.textContent = t;
+    opt.value = t; opt.textContent = t;
     typeSelect.appendChild(opt);
   });
+}
+
+function reRenderFilteredEvents() {
+  document.querySelectorAll('.event-entry').forEach(el => {
+    const fakeMsg = { type: el.dataset.type, environment: el.dataset.env, accountId: el.dataset.acct };
+    el.style.display = eventMatchesFilter(fakeMsg) ? '' : 'none';
+  });
+  updateEventCount();
 }
 
 /* ── Init ───────────────────────────────────────────────────────────────── */
@@ -703,55 +712,37 @@ async function init() {
   if (params.get('added') === '1') {
     const count = params.get('accounts');
     const failed = params.get('failed_discovery');
-    if (failed) toast('Added but discovery failed — reconnect to resolve.', 'error');
+    if (failed) toast('Added but discovery failed.', 'error');
     else toast('Account' + (count > 1 ? 's' : '') + ' added (' + count + ').', 'success');
     history.replaceState({}, document.title, '/');
-  } else if (params.get('redirecting') === '1') {
-    toast('Redirecting to cTrader login...', 'info');
-    history.replaceState({}, document.title, '/');
   }
+
+  // Clock
+  tickClock();
+  setInterval(tickClock, 1000);
 
   bindUI();
+  renderTestCards();
+  updateSummary();
+
   await loadAccounts();
 
-  // Restore selected account — validate it still exists
+  // Restore selected account
   const savedId = localStorage.getItem(STORAGE_KEYS.ACCOUNT_ID);
   const savedLive = localStorage.getItem(STORAGE_KEYS.IS_LIVE) === '1';
-  if (savedId) {
-    const exists = State.accounts.some(
-      a => String(a.accountId) === String(savedId) && a.live === savedLive
-    );
-    if (exists) {
-      State.selectedAccountId = savedId;
-      State.selectedIsLive = savedLive;
-    } else {
-      localStorage.removeItem(STORAGE_KEYS.ACCOUNT_ID);
-      localStorage.removeItem(STORAGE_KEYS.IS_LIVE);
-    }
-  }
-
-  // Auto-select first account if nothing is selected
-  if (!State.selectedAccountId && State.accounts.length > 0) {
+  if (savedId && State.accounts.some(a => String(a.accountId) === String(savedId) && a.live === savedLive)) {
+    selectAccount(savedId, savedLive);
+  } else if (!savedId && State.accounts.length > 0) {
     const first = State.accounts[0];
-    State.selectedAccountId = first.accountId;
-    State.selectedIsLive = first.live || false;
+    selectAccount(first.accountId, first.live || false);
     localStorage.setItem(STORAGE_KEYS.ACCOUNT_ID, first.accountId);
     localStorage.setItem(STORAGE_KEYS.IS_LIVE, first.live ? '1' : '0');
-    renderAccounts();
   }
 
-  // If we have a selected account, fetch data
-  if (State.selectedAccountId) {
-    await fetchData();
-  } else {
-    hideDataPanels();
-  }
-
-  // Start background services
+  // Background services
   fetchHealth();
   State.healthTimer = setInterval(fetchHealth, 15000);
   connectWebSocket();
 }
 
-// Boot
 document.addEventListener('DOMContentLoaded', init);
