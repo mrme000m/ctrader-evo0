@@ -650,14 +650,18 @@ async def api_deal_list(request: web.Request) -> web.Response:
         return web.json_response({
             "deals": [
                 {
-                    "dealId": getattr(d, "dealId", None),
-                    "symbolId": getattr(d, "symbolId", None),
-                    "volume": getattr(d, "volume", 0),
-                    "executionPrice": getattr(d, "executionPrice", 0),
+                    "dealId": d.deal_id,
+                    "symbolId": d.symbol_id,
+                    "volume": d.volume_lots,
+                    "executionPrice": d.execution_price,
+                    "side": d.side,
+                    "timestampMs": d.timestamp_ms,
+                    "commission": d.commission,
+                    "swap": d.swap,
+                    "profit": d.profit,
                 }
-                for d in getattr(result, "deal", [])
+                for d in result
             ],
-            "hasMore": getattr(result, "hasMore", False),
         })
     except Exception as exc:
         logger.exception("deal_list failed")
@@ -680,14 +684,19 @@ async def api_order_list(request: web.Request) -> web.Response:
         return web.json_response({
             "orders": [
                 {
-                    "orderId": getattr(o, "orderId", None),
-                    "symbolId": getattr(o, "symbolId", None),
-                    "orderType": getattr(o, "orderType", None),
-                    "orderStatus": getattr(o, "orderStatus", None),
+                    "orderId": o.order_id,
+                    "symbolId": o.symbol_id,
+                    "orderType": o.order_type,
+                    "orderStatus": o.status,
+                    "side": o.side,
+                    "volumeLots": o.volume_lots,
+                    "limitPrice": o.limit_price,
+                    "stopPrice": o.stop_price,
+                    "stopLoss": o.stop_loss,
+                    "takeProfit": o.take_profit,
                 }
-                for o in getattr(result, "order", [])
+                for o in result
             ],
-            "hasMore": getattr(result, "hasMore", False),
         })
     except Exception as exc:
         logger.exception("order_list failed")

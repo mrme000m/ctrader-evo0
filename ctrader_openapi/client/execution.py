@@ -34,7 +34,7 @@ from ctrader_openapi.client.messages import (
     ProtoOAOrderListByPositionIdReq,
     ProtoOAReconcileReq,
 )
-from ctrader_openapi.client.protocol import CTraderProtocolClient
+from ctrader_openapi.client.protocol import CTraderProtocolClient, CTraderProtocolError
 from ctrader_openapi.common.constants import (
     ORDER_REQUESTS_PER_SECOND,
     PRICE_SCALE,
@@ -340,6 +340,8 @@ class ExecutionManager:
         msg = ProtoOADealListByPositionIdReq()
         msg.ctidTraderAccountId = account_id
         msg.positionId = position_id
+        msg.fromTimestamp = 0
+        msg.toTimestamp = int(time.time() * 1000)
         res = await self._proto.send_wait(msg)
         divisor = _money_divisor(getattr(res, "moneyDigits", 0))
         return [
@@ -368,7 +370,12 @@ class ExecutionManager:
         msg = ProtoOAOrderListByPositionIdReq()
         msg.ctidTraderAccountId = account_id
         msg.positionId = position_id
-        res = await self._proto.send_wait(msg)
+        try:
+            res = await self._proto.send_wait(msg)
+        except CTraderProtocolError as exc:
+            if "POSITION_NOT_FOUND" in (exc.error_code or ""):
+                return []
+            raise
         return [
             OrderEntry(
                 order_id=getattr(o, "orderId", 0),
