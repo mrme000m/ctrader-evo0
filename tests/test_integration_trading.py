@@ -22,14 +22,24 @@ class TestMarginAndPnL:
             demo_account_id, symbol_id=1, volume_lots=0.01, is_live=False
         )
         assert res is not None
-        margin_list = list(getattr(res, "margin", []))
-        print(f"Expected margin items: {len(margin_list)}")
+        assert isinstance(res, list)
+        print(f"Expected margin items: {len(res)}")
+        if res:
+            m = res[0]
+            assert m.volume > 0
+            assert m.buy_margin >= 0
+            assert m.sell_margin >= 0
 
     async def test_get_unrealized_pnl(self, hub, demo_account_id):
         res = await hub.get_unrealized_pnl(demo_account_id, is_live=False)
         assert res is not None
-        pnl_list = list(getattr(res, "positionUnrealizedPnL", []))
-        print(f"Unrealized PnL items: {len(pnl_list)}")
+        assert isinstance(res, list)
+        print(f"Unrealized PnL items: {len(res)}")
+        if res:
+            p = res[0]
+            assert p.position_id is not None
+            assert isinstance(p.gross_pnl, float)
+            assert isinstance(p.net_pnl, float)
 
     async def test_get_margin_call_list(self, hub, demo_account_id):
         res = await hub.get_margin_call_list(demo_account_id, is_live=False)

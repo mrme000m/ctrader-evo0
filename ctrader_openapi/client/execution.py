@@ -39,7 +39,8 @@ from ctrader_openapi.common.constants import (
     PRICE_SCALE,
 )
 from ctrader_openapi.common.enums import OrderSide, OrderType, StopTriggerMethod, TimeInForce
-from ctrader_openapi.common.models import OrderRequest
+from ctrader_openapi.client._protocol_helpers import _money_divisor
+from ctrader_openapi.common.models import ExpectedMargin, OrderRequest, PositionUnrealizedPnL
 from ctrader_openapi.common.utils import api_volume_to_lots, lots_to_api_volume
 
 logger = logging.getLogger(__name__)
@@ -247,20 +248,38 @@ class ExecutionManager:
         account_id: int,
         symbol_id: int,
         volume_lots: float,
-    ) -> Any:
+    ) -> list[ExpectedMargin]:
         """Calculate expected margin for a potential order."""
         await self._non_hist_limiter.acquire()
         msg = ProtoOAExpectedMarginReq()
         msg.ctidTraderAccountId = account_id
         msg.symbolId = symbol_id
         msg.volume.extend([lots_to_api_volume(volume_lots, self._lot_size(symbol_id))])
-        return await self._proto.send_wait(msg)
+        res = await self._proto.send_wait(msg)
+        divisor = _money_divisor(getattr(res, "moneyDigits", 0))
+        return [
+            ExpectedMargin(
+                volume=m.volume,
+                buy_margin=m.buyMargin / divisor,
+                sell_margin=m.sellMargin / divisor,
+            )
+            for m in getattr(res, "margin", [])
+        ]
 
-    async def get_unrealized_pnl(self, account_id: int) -> Any:
+    async def get_unrealized_pnl(self, account_id: int) -> list[PositionUnrealizedPnL]:
         await self._non_hist_limiter.acquire()
         msg = ProtoOAGetPositionUnrealizedPnLReq()
         msg.ctidTraderAccountId = account_id
-        return await self._proto.send_wait(msg)
+        res = await self._proto.send_wait(msg)
+        divisor = _money_divisor(getattr(res, "moneyDigits", 0))
+        return [
+            PositionUnrealizedPnL(
+                position_id=p.positionId,
+                gross_pnl=getattr(p, "grossUnrealizedPnL", 0) / divisor,
+                net_pnl=getattr(p, "netUnrealizedPnL", 0) / divisor,
+            )
+            for p in getattr(res, "positionUnrealizedPnL", [])
+        ]
 
     async def get_cash_flow_history(
         self, account_id: int, from_timestamp: int, to_timestamp: int

@@ -251,6 +251,24 @@ class AccountState:
         return len(self.orders)
 
 
+@dataclass(slots=True)
+class ExpectedMargin:
+    """Expected margin for a given volume on a symbol."""
+
+    volume: int
+    buy_margin: float
+    sell_margin: float
+
+
+@dataclass(slots=True)
+class PositionUnrealizedPnL:
+    """Unrealized PnL for an open position."""
+
+    position_id: int
+    gross_pnl: float
+    net_pnl: float
+
+
 @dataclass(slots=True, frozen=True)
 class StreamEvent:
     """Normalised event emitted by the multi-account manager.

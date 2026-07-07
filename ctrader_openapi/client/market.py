@@ -28,6 +28,7 @@ from ctrader_openapi.client.messages import (
     ProtoOASymbolsListReq,
     ProtoOAAssetListReq,
     ProtoOAAssetClassListReq,
+    ProtoOAUnsubscribeLiveTrendbarReq,
     ProtoOAUnsubscribeSpotsReq,
 )
 from ctrader_openapi.client.protocol import CTraderProtocolClient
@@ -403,7 +404,7 @@ class MarketDataManager:
         req.ctidTraderAccountId = account_id
         req.firstAssetId = first_asset_id
         req.lastAssetId = last_asset_id
-        return await self._proto.send(req)
+        return await (await self._proto.send(req))
 
     # ── Event handlers ─────────────────────────────────────────────────────────
 
@@ -487,15 +488,11 @@ class MarketDataManager:
         pass
 
     def _persist(self, event: Any) -> None:
-        """Persist market-data events asynchronously when a store is configured.
-
-        Uses a bounded set of background tasks to prevent memory explosion
-        under high-frequency tick streams.
-        """
+        """Persist market-data events asynchronously using a bounded task pool."""
         if isinstance(self._tick_store, NoOpTickStore):
             return
 
-        # Prune completed tasks to keep the set bounded.
+        # Prune completed tasks before checking capacity.
         done = {t for t in self._persist_tasks if t.done()}
         self._persist_tasks.difference_update(done)
 
@@ -507,22 +504,20 @@ class MarketDataManager:
             )
             return
 
-        async def _store(ev: Any) -> None:
-            try:
-                if isinstance(ev, SpotTick):
-                    await self._tick_store.store_tick(ev)
-                elif isinstance(ev, Bar):
-                    await self._tick_store.store_bar(ev)
-                elif isinstance(ev, DepthQuote):
-                    await self._tick_store.store_depth_quote(ev)
-            except Exception:
-                logger.exception("Tick store failed for %s", type(ev).__name__)
+        task: asyncio.Task[None] = asyncio.create_task(self._do_persist(event))
+        self._persist_tasks.add(task)
+        task.add_done_callback(self._persist_tasks.discard)
 
+    async def _do_persist(self, event: Any) -> None:
         try:
-            task = asyncio.create_task(_store(event))
-            self._persist_tasks.add(task)
+            if isinstance(event, SpotTick):
+                await self._tick_store.store_tick(event)
+            elif isinstance(event, Bar):
+                await self._tick_store.store_bar(event)
+            elif isinstance(event, DepthQuote):
+                await self._tick_store.store_depth_quote(event)
         except Exception:
-            logger.exception("Failed to schedule tick persistence")
+            logger.exception("Tick store failed for %s", type(event).__name__)
 
     # ── Re-subscription on reconnect ───────────────────────────────────────────
 
