@@ -1,0 +1,440 @@
+"""Market data subscriptions, normalisation, and caching.
+
+This module bridges the raw protobuf event stream and the framework's domain
+models (:class:`SpotTick`, :class:`Bar`, :class:`DepthQuote`).  It keeps a
+cache of symbol metadata so prices and volumes can be decoded automatically.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from ctrader_openapi.client.messages import (
+    ProtoOADepthEvent,
+    ProtoOAGetTickDataReq,
+    ProtoOAGetTrendbarsReq,
+    ProtoOASpotEvent,
+    ProtoOASubscribeDepthQuotesReq,
+    ProtoOASubscribeLiveTrendbarReq,
+    ProtoOASubscribeSpotsReq,
+    ProtoOASymbolByIdReq,
+    ProtoOASymbolChangedEvent,
+    ProtoOASymbolsListReq,
+    ProtoOAUnsubscribeSpotsReq,
+)
+from ctrader_openapi.client.protocol import CTraderProtocolClient
+from ctrader_openapi.common.enums import TrendbarPeriod
+from ctrader_openapi.common.models import Bar, DepthQuote, SpotTick, SymbolInfo
+from ctrader_openapi.common.utils import (
+    price_from_relative,
+    volume_from_api,
+)
+from ctrader_openapi.storage.noop_store import NoOpTickStore
+from ctrader_openapi.storage.tick_store import TickStore
+
+logger = logging.getLogger(__name__)
+
+
+class MarketDataManager:
+    """Manages subscriptions and normalises protobuf market-data events.
+
+    Parameters
+    ----------
+    protocol:
+        The protocol client used to send subscription requests.
+    """
+
+    def __init__(
+        self,
+        protocol: CTraderProtocolClient,
+        auto_subscribe: bool = True,
+        tick_store: TickStore | None = None,
+    ):
+        self._proto = protocol
+        self._symbols: dict[int, SymbolInfo] = {}
+        self._subscribed_spots: dict[int, set[int]] = {}
+        self._subscribed_bars: dict[int, set[str]] = {}
+        self._subscribed_depth: dict[int, set[int]] = {}
+        self._last_ticks: dict[int, SpotTick] = {}
+        self._tick_store = tick_store or NoOpTickStore()
+
+        # Register protobuf event handlers unless the caller (e.g. a connection
+        # orchestrator) wants to wire them itself to avoid duplicate dispatch.
+        if auto_subscribe:
+            self._proto.subscribe(ProtoOASpotEvent().payloadType, self._on_spot_event)
+            self._proto.subscribe(ProtoOADepthEvent().payloadType, self._on_depth_event)
+            self._proto.subscribe(
+                ProtoOASymbolChangedEvent().payloadType, self._on_symbol_changed
+            )
+
+    # ── Symbol metadata ────────────────────────────────────────────────────────
+
+    def register_symbol(
+        self,
+        symbol_id: int,
+        name: str,
+        digits: int = 5,
+        pip_size: float | None = None,
+        **kwargs: Any,
+    ) -> SymbolInfo:
+        """Register symbol metadata for price/volume decoding."""
+        if pip_size is None:
+            pip_size = 10 ** (-digits)
+        info = SymbolInfo(
+            symbol_id=symbol_id,
+            name=name,
+            digits=digits,
+            pip_size=pip_size,
+            **kwargs,
+        )
+        self._symbols[symbol_id] = info
+        return info
+
+    def register_symbols(self, symbols: dict[int, dict]) -> None:
+        """Bulk-register symbols."""
+        for sid, data in symbols.items():
+            self.register_symbol(sid, **data)
+
+    def get_symbol(self, symbol_id: int) -> SymbolInfo | None:
+        """Return cached symbol metadata or None."""
+        return self._symbols.get(symbol_id)
+
+    def resolve_symbol(self, name: str) -> int | None:
+        """Resolve a symbol name to its cached id, or None if not loaded."""
+        name_upper = name.upper()
+        for info in self._symbols.values():
+            if info.name.upper() == name_upper:
+                return info.symbol_id
+        return None
+
+    async def enrich_symbols(self, symbol_ids: list[int], account_id: int) -> None:
+        """Fetch full symbol details and update the cache."""
+        if not symbol_ids:
+            return
+        req = ProtoOASymbolByIdReq()
+        req.ctidTraderAccountId = account_id
+        req.symbolId.extend(symbol_ids)
+        res = await (await self._proto.send(req))
+
+        for sym in getattr(res, "symbol", []):
+            sid = sym.symbolId
+            digits = getattr(sym, "digits", 5)
+            existing = self._symbols.get(sid)
+            name = existing.name if existing else str(sid)
+
+            # Protobuf volume fields are in hundredths of a unit.
+            lot_size_raw = getattr(sym, "lotSize", 0) or 0
+            min_volume_raw = getattr(sym, "minVolume", 0) or 0
+            step_volume_raw = getattr(sym, "stepVolume", 0) or 0
+            max_volume_raw = getattr(sym, "maxVolume", 0) or 0
+
+            self._symbols[sid] = SymbolInfo(
+                symbol_id=sid,
+                name=name,
+                digits=digits,
+                pip_size=10 ** (-digits),
+                min_volume=int(min_volume_raw // 100),
+                step_volume=int(step_volume_raw // 100),
+                lot_size=int(lot_size_raw // 100) if lot_size_raw else 100_000,
+                max_volume=int(max_volume_raw // 100) if max_volume_raw else 0,
+                enabled=getattr(sym, "enabled", True),
+            )
+
+    async def load_symbols(self, account_id: int, enrich_limit: int = 200) -> list[int]:
+        """Load the account's symbol list and optionally enrich the first N."""
+        req = ProtoOASymbolsListReq()
+        req.ctidTraderAccountId = account_id
+        res = await (await self._proto.send(req))
+
+        loaded_ids: list[int] = []
+        for sym in getattr(res, "symbol", []):
+            sid = getattr(sym, "symbolId", None)
+            name = getattr(sym, "symbolName", None) or str(sid)
+            if sid is None:
+                continue
+            self.register_symbol(sid, name)
+            loaded_ids.append(sid)
+
+        if loaded_ids:
+            await self.enrich_symbols(loaded_ids[:enrich_limit], account_id)
+            logger.info("Loaded %d symbols for account %d", len(loaded_ids), account_id)
+        return loaded_ids
+
+    # ── Price helpers ──────────────────────────────────────────────────────────
+
+    def _digits(self, symbol_id: int) -> int:
+        info = self._symbols.get(symbol_id)
+        return info.digits if info else 5
+
+    def _name(self, symbol_id: int) -> str:
+        info = self._symbols.get(symbol_id)
+        return info.name if info else str(symbol_id)
+
+    def _lot_size(self, symbol_id: int) -> int:
+        info = self._symbols.get(symbol_id)
+        return info.lot_size if info and info.lot_size else 100_000
+
+    # ── Subscriptions ──────────────────────────────────────────────────────────
+
+    def get_last_tick(self, symbol_id: int) -> SpotTick | None:
+        return self._last_ticks.get(symbol_id)
+
+    def get_last_price(self, symbol_id: int, side: str = "ask") -> float | None:
+        tick = self._last_ticks.get(symbol_id)
+        if tick is None:
+            return None
+        return tick.ask if side.lower() == "ask" else tick.bid
+
+    async def subscribe_spots(
+        self, account_id: int, symbol_ids: list[int], force: bool = False
+    ) -> None:
+        current = self._subscribed_spots.setdefault(account_id, set())
+        if force:
+            new_ids = list(symbol_ids)
+        else:
+            new_ids = [s for s in symbol_ids if s not in current]
+        if not new_ids:
+            return
+        req = ProtoOASubscribeSpotsReq()
+        req.ctidTraderAccountId = account_id
+        req.symbolId.extend(new_ids)
+        req.subscribeToSpotTimestamp = True
+        await (await self._proto.send(req))
+        current.update(new_ids)
+        logger.info("Subscribed to spots for account %d: %s", account_id, new_ids)
+
+    async def subscribe_live_bars(
+        self, account_id: int, symbol_id: int, period: str
+    ) -> None:
+        await self.subscribe_spots(account_id, [symbol_id])
+        req = ProtoOASubscribeLiveTrendbarReq()
+        req.ctidTraderAccountId = account_id
+        req.symbolId = symbol_id
+        req.period = TrendbarPeriod(period).to_proto()
+        await (await self._proto.send(req))
+        self._subscribed_bars.setdefault(symbol_id, set()).add(period)
+        logger.info("Subscribed to live bars %s %s", symbol_id, period)
+
+    async def unsubscribe_live_bars(
+        self, account_id: int, symbol_id: int, period: str
+    ) -> None:
+        req = ProtoOAUnsubscribeLiveTrendbarReq()
+        req.ctidTraderAccountId = account_id
+        req.symbolId = symbol_id
+        req.period = TrendbarPeriod(period).to_proto()
+        await (await self._proto.send(req))
+        self._subscribed_bars.get(symbol_id, set()).discard(period)
+        logger.info("Unsubscribed from live bars %s %s", symbol_id, period)
+
+    async def subscribe_depth(
+        self, account_id: int, symbol_ids: list[int], force: bool = False
+    ) -> None:
+        current = self._subscribed_depth.setdefault(account_id, set())
+        if force:
+            new_ids = list(symbol_ids)
+        else:
+            new_ids = [s for s in symbol_ids if s not in current]
+        if not new_ids:
+            return
+        req = ProtoOASubscribeDepthQuotesReq()
+        req.ctidTraderAccountId = account_id
+        req.symbolId.extend(new_ids)
+        await (await self._proto.send(req))
+        current.update(new_ids)
+        logger.info("Subscribed to depth: %s", new_ids)
+
+    async def unsubscribe_depth(
+        self, account_id: int, symbol_ids: list[int]
+    ) -> None:
+        current = self._subscribed_depth.get(account_id, set())
+        ids = [s for s in symbol_ids if s in current]
+        if not ids:
+            return
+        req = ProtoOAUnsubscribeDepthQuotesReq()
+        req.ctidTraderAccountId = account_id
+        req.symbolId.extend(ids)
+        await (await self._proto.send(req))
+        current.difference_update(ids)
+        logger.info("Unsubscribed from depth for account %d: %s", account_id, ids)
+
+    async def unsubscribe_spots(self, account_id: int, symbol_ids: list[int]) -> None:
+        current = self._subscribed_spots.get(account_id, set())
+        ids = [s for s in symbol_ids if s in current]
+        if not ids:
+            return
+        req = ProtoOAUnsubscribeSpotsReq()
+        req.ctidTraderAccountId = account_id
+        req.symbolId.extend(ids)
+        await (await self._proto.send(req))
+        current.difference_update(ids)
+
+    # ── Historical data ────────────────────────────────────────────────────────
+
+    async def get_historical_bars(
+        self,
+        account_id: int,
+        symbol_id: int,
+        period: str,
+        from_timestamp: int = 0,
+        to_timestamp: int = 0,
+        count: int = 0,
+    ) -> Any:
+        req = ProtoOAGetTrendbarsReq()
+        req.ctidTraderAccountId = account_id
+        req.symbolId = symbol_id
+        req.period = TrendbarPeriod(period).to_proto()
+        req.fromTimestamp = from_timestamp
+        req.toTimestamp = to_timestamp
+        if count:
+            req.count = count
+        return await (await self._proto.send(req))
+
+    async def get_historical_ticks(
+        self,
+        account_id: int,
+        symbol_id: int,
+        from_timestamp: int,
+        to_timestamp: int,
+        quote_type: int = 1,
+    ) -> Any:
+        req = ProtoOAGetTickDataReq()
+        req.ctidTraderAccountId = account_id
+        req.symbolId = symbol_id
+        req.type = quote_type
+        req.from_ = from_timestamp
+        req.to = to_timestamp
+        return await (await self._proto.send(req))
+
+    # ── Event handlers ─────────────────────────────────────────────────────────
+
+    async def _on_spot_event(self, msg: Any) -> None:
+        symbol_id = msg.symbolId
+        account_id = getattr(msg, "ctidTraderAccountId", 0)
+        digits = self._digits(symbol_id)
+        name = self._name(symbol_id)
+
+        if msg.HasField("bid") and msg.HasField("ask"):
+            tick = SpotTick(
+                symbol_id=symbol_id,
+                symbol_name=name,
+                bid=price_from_relative(msg.bid, digits),
+                ask=price_from_relative(msg.ask, digits),
+                timestamp_ms=getattr(msg, "timestamp", 0),
+                account_id=account_id,
+            )
+            self._last_ticks[symbol_id] = tick
+            await self._emit(tick, account_id=account_id)
+            self._persist(tick)
+
+        for tb in msg.trendbar:
+            low = price_from_relative(tb.low, digits)
+            bar = Bar(
+                symbol_id=symbol_id,
+                symbol_name=name,
+                period=TrendbarPeriod.from_value(tb.period).value,
+                open=price_from_relative(tb.low + tb.deltaOpen, digits),
+                high=price_from_relative(tb.low + tb.deltaHigh, digits),
+                low=low,
+                close=price_from_relative(tb.low + tb.deltaClose, digits),
+                volume=volume_from_api(tb.volume),
+                timestamp_ms=getattr(tb, "utcTimestampInMinutes", 0) * 60_000,
+                account_id=account_id,
+            )
+            await self._emit(bar, account_id=account_id)
+            self._persist(bar)
+
+    async def _on_depth_event(self, msg: Any) -> None:
+        symbol_id = msg.symbolId
+        account_id = getattr(msg, "ctidTraderAccountId", 0)
+        digits = self._digits(symbol_id)
+        for quote in getattr(msg, "newQuotes", []):
+            q = DepthQuote(
+                quote_id=getattr(quote, "quoteId", 0),
+                symbol_id=symbol_id,
+                type="BID" if getattr(quote, "type", 0) == 0 else "ASK",
+                price=price_from_relative(getattr(quote, "price", 0), digits),
+                size=volume_from_api(getattr(quote, "size", 0)),
+                account_id=account_id,
+            )
+            await self._emit(q, account_id=account_id)
+        # Broadcast the raw deletion list for stateful order-book managers.
+        for deleted_id in getattr(msg, "deletedQuotes", []):
+            await self._emit({"type": "DEPTH_DELETE", "symbol_id": symbol_id, "quote_id": deleted_id, "account_id": account_id}, account_id=account_id)
+
+    async def _on_symbol_changed(self, msg: Any) -> None:
+        # symbolId is a RepeatedField<int64> in ProtoOASymbolChangedEvent.
+        for symbol_id in msg.symbolId:
+            if symbol_id not in self._symbols:
+                continue
+            info = self._symbols[symbol_id]
+            digits = getattr(msg, "digits", info.digits)
+            if digits != info.digits:
+                info.digits = digits
+                info.pip_size = 10 ** (-digits)
+            for attr_raw, attr_name in (
+                ("minVolume", "min_volume"),
+                ("stepVolume", "step_volume"),
+                ("lotSize", "lot_size"),
+                ("maxVolume", "max_volume"),
+            ):
+                raw = getattr(msg, attr_raw, 0)
+                if raw:
+                    setattr(info, attr_name, int(raw // 100))
+            logger.info("Symbol %s metadata updated", info.name)
+
+    async def _emit(self, event: Any, account_id: int = 0) -> None:
+        """No-op placeholder: subclasses/connection layer can override."""
+        pass
+
+    def _persist(self, event: Any) -> None:
+        """Persist market-data events asynchronously when a store is configured.
+
+        This is fire-and-forget so the event loop is not blocked by storage IO.
+        SQLite writes happen on the asyncio thread pool.
+        """
+        if isinstance(self._tick_store, NoOpTickStore):
+            return
+
+        async def _store() -> None:
+            try:
+                if isinstance(event, SpotTick):
+                    await self._tick_store.store_tick(event)
+                elif isinstance(event, Bar):
+                    await self._tick_store.store_bar(event)
+                elif isinstance(event, DepthQuote):
+                    await self._tick_store.store_depth_quote(event)
+            except Exception:
+                logger.exception("Tick store failed for %s", type(event).__name__)
+
+        try:
+            asyncio.create_task(_store())
+        except Exception:
+            logger.exception("Failed to schedule tick persistence")
+
+    # ── Re-subscription on reconnect ───────────────────────────────────────────
+
+    async def replay_subscriptions(self, account_id: int) -> None:
+        """Replay all active subscriptions after a transport reconnect."""
+        spots = self._subscribed_spots.get(account_id, set())
+        if spots:
+            await self.subscribe_spots(account_id, list(spots), force=True)
+        for symbol_id, periods in self._subscribed_bars.items():
+            for period in periods:
+                await self._replay_bar_subscription(account_id, symbol_id, period)
+        depth_symbols = self._subscribed_depth.get(account_id, set())
+        if depth_symbols:
+            await self.subscribe_depth(
+                account_id, list(depth_symbols), force=True
+            )
+
+    async def _replay_bar_subscription(
+        self, account_id: int, symbol_id: int, period: str
+    ) -> None:
+        """Re-subscribe to live bars after reconnect (force, no dedup check)."""
+        req = ProtoOASubscribeLiveTrendbarReq()
+        req.ctidTraderAccountId = account_id
+        req.symbolId = symbol_id
+        req.period = TrendbarPeriod(period).to_proto()
+        await (await self._proto.send(req))

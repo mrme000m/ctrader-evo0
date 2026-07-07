@@ -1,0 +1,82 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ctrader-openapi"
+version = "2.0.0"
+description = "All-in-one cTrader Open API client, auth layer, and real-time WebSocket gateway for multi-account trading applications."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+    {name = "cTrader OpenAPI Contributors"},
+]
+keywords = [
+    "ctrader", "openapi", "trading", "forex", "cfd",
+    "spotware", "protobuf", "websocket", "oauth",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Investment",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+dependencies = [
+    "aiohttp>=3.8",
+    "ctrader-open-api>=0.9",
+]
+
+[project.optional-dependencies]
+server = [
+    "aiohttp>=3.8",
+]
+crypto = [
+    "cryptography>=41.0",
+]
+yaml = [
+    "PyYAML>=6.0",
+]
+dev = [
+    "pytest>=7.0",
+    "pytest-asyncio>=0.21",
+    "mypy>=1.0",
+    "ruff>=0.1",
+]
+
+[project.scripts]
+ctrader-server = "ctrader_openapi.server.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/yourname/ctrader-openapi"
+Documentation = "https://github.com/yourname/ctrader-openapi#readme"
+Issues = "https://github.com/yourname/ctrader-openapi/issues"
+
+[tool.setuptools.packages.find]
+include = ["ctrader_openapi*"]
+
+[tool.setuptools.package-data]
+ctrader_openapi = [
+    "server/webui/templates/*.html",
+    "server/webui/static/*.js",
+    "server/webui/static/*.css",
+]
+
+[tool.ruff]
+line-length = 100
+select = ["E", "F", "I", "W", "UP", "B", "C4", "SIM"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true

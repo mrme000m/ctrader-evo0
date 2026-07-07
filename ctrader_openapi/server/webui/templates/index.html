@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>cTrader Dashboard</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, sans-serif; max-width: 1200px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+  h1 { text-align: center; margin-bottom: 0.5rem; }
+  .muted { color: #888; font-size: 0.9rem; text-align: center; margin-bottom: 2rem; }
+  .card { background: #1e1e1e; border: 1px solid #333; border-radius: 8px; padding: 1.25rem; margin-bottom: 1.5rem; }
+  @media (prefers-color-scheme: light) { .card { background: #fff; border-color: #ddd; } }
+  .btn { background: #0d6efd; color: #fff; border: none; padding: 0.5rem 1rem; border-radius: 6px; cursor: pointer; font-size: 0.95rem; }
+  .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+  .btn-secondary { background: #6c757d; }
+  .btn-danger { background: #dc3545; }
+  .btn-small { padding: 0.3rem 0.65rem; font-size: 0.82rem; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; }
+  .grid-3 { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+  .stat { text-align: center; padding: 1rem; background: #2a2a2a; border-radius: 6px; }
+  @media (prefers-color-scheme: light) { .stat { background: #f5f5f5; } }
+  .stat-value { font-size: 1.4rem; font-weight: 700; }
+  .stat-label { font-size: 0.85rem; color: #aaa; margin-top: 0.25rem; }
+  table { width: 100%; border-collapse: collapse; margin-top: 0.75rem; font-size: 0.9rem; }
+  th, td { padding: 0.5rem; text-align: left; border-bottom: 1px solid #444; }
+  @media (prefers-color-scheme: light) { th, td { border-bottom-color: #ddd; } }
+  th { font-weight: 600; }
+  .badge { display: inline-block; padding: 0.15rem 0.45rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; background: #333; }
+  .badge-buy { background: #198754; color: #fff; }
+  .badge-sell { background: #dc3545; color: #fff; }
+  .badge-live { background: #dc3545; color: #fff; }
+  .badge-demo { background: #0d6efd; color: #fff; }
+  .hidden { display: none; }
+  .error { color: #ff6b6b; background: #2a1a1a; padding: 0.75rem; border-radius: 6px; margin-top: 0.5rem; }
+  .loading { color: #aaa; }
+  .section-title { font-weight: 700; margin-bottom: 0.5rem; font-size: 1.1rem; }
+  .api-label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: #888; border: 1px solid #555; padding: 0.15rem 0.4rem; border-radius: 4px; display: inline-block; margin-bottom: 0.5rem; }
+  .flex-between { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+  .account-row:hover { opacity: 0.9; }
+  .selected-row { background: rgba(13,110,253,0.15) !important; }
+  .toast { position: fixed; top: 1rem; right: 1rem; padding: 0.75rem 1.25rem; border-radius: 6px; color: #fff; font-size: 0.95rem; z-index: 9999; animation: fadein 0.3s ease; }
+  .toast-success { background: #198754; }
+  .toast-error { background: #dc3545; }
+  @keyframes fadein { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
+  pre.raw { background: #151515; padding: 0.75rem; border-radius: 6px; overflow-x: auto; font-size: 0.82rem; margin-top: 0.5rem; }
+  @media (prefers-color-scheme: light) { pre.raw { background: #f0f0f0; } }
+</style>
+</head>
+<body>
+  <h1>cTrader Dashboard</h1>
+  <p class="muted">Multi-account cTrader debug dashboard (REST + TCP)</p>
+
+  <div id="saved-accounts-card" class="card">
+    <div class="flex-between">
+      <div class="section-title">Saved Accounts</div>
+      <button class="btn" onclick="addAccount()">+ Add Account</button>
+    </div>
+    <div id="saved-accounts-list">
+      <div class="loading">Loading saved accounts...</div>
+    </div>
+  </div>
+
+  <div id="rest-card" class="card hidden">
+    <div class="flex-between">
+      <div>
+        <span class="api-label">Spotware REST API</span>
+        <div class="section-title" style="margin-top:0.25rem;">Account Metadata</div>
+      </div>
+    </div>
+    <div id="rest-content"></div>
+  </div>
+
+  <div id="tcp-card" class="card hidden">
+    <div class="flex-between">
+      <div>
+        <span class="api-label">cTrader Open API (TCP)</span>
+        <div class="section-title" style="margin-top:0.25rem;">Trading Data</div>
+      </div>
+      <button class="btn btn-secondary" onclick="fetchData()">Refresh Data</button>
+    </div>
+    <div id="tcp-content"></div>
+  </div>
+
+  <div id="trade-card" class="card">
+    <div class="flex-between">
+      <div>
+        <span class="api-label">Multi-Account Trade</span>
+        <div class="section-title" style="margin-top:0.25rem;">Place Order</div>
+      </div>
+    </div>
+    <div id="trade-form" style="margin-top:0.75rem;">
+      <div class="grid grid-3" style="align-items:end;">
+        <div>
+          <label style="font-size:0.8rem;color:#aaa;display:block;margin-bottom:0.25rem;">Account(s)</label>
+          <select id="trade-accounts" multiple style="width:100%;min-height:4rem;padding:0.4rem;border-radius:6px;background:#2a2a2a;color:#fff;border:1px solid #444;"></select>
+          <label style="font-size:0.75rem;"><input type="checkbox" id="trade-all" onchange="toggleTradeAll()"> All saved accounts</label>
+        </div>
+        <div>
+          <label style="font-size:0.8rem;color:#aaa;display:block;margin-bottom:0.25rem;">Symbol ID</label>
+          <input id="trade-symbol" type="number" value="1" style="width:100%;padding:0.4rem;border-radius:6px;background:#2a2a2a;color:#fff;border:1px solid #444;">
+        </div>
+        <div>
+          <label style="font-size:0.8rem;color:#aaa;display:block;margin-bottom:0.25rem;">Volume (lots)</label>
+          <input id="trade-volume" type="number" step="0.01" value="0.01" style="width:100%;padding:0.4rem;border-radius:6px;background:#2a2a2a;color:#fff;border:1px solid #444;">
+        </div>
+      </div>
+      <div style="margin-top:0.75rem;display:flex;gap:0.5rem;flex-wrap:wrap;">
+        <button class="btn" onclick="placeTrade('BUY')">Buy</button>
+        <button class="btn btn-danger" onclick="placeTrade('SELL')">Sell</button>
+        <button class="btn btn-secondary" onclick="connectAll()">Connect All Accounts</button>
+        <button class="btn btn-secondary" onclick="subscribeSpots()">Subscribe EURUSD Spot</button>
+      </div>
+      <div id="trade-result" style="margin-top:0.75rem;"></div>
+    </div>
+  </div>
+
+  <div id="events-card" class="card">
+    <div class="flex-between">
+      <div>
+        <span class="api-label">WebSocket / Real-Time Events</span>
+        <div class="section-title" style="margin-top:0.25rem;">Multi-Account Event Stream</div>
+      </div>
+      <div style="display:flex;gap:0.5rem;">
+        <button id="ws-btn" class="btn" onclick="toggleWebSocket()">Connect WebSocket</button>
+        <button class="btn btn-secondary" onclick="clearEvents()">Clear</button>
+      </div>
+    </div>
+    <div style="margin-top:0.75rem;font-size:0.85rem;color:#aaa;">
+      Status: <span id="ws-status" class="badge">Disconnected</span>
+      <span style="margin-left:1rem;">Events: <span id="event-count">0</span></span>
+    </div>
+    <div id="events-log" style="margin-top:0.75rem;max-height:500px;overflow-y:auto;background:#151515;border-radius:6px;padding:0.75rem;font-family:monospace;font-size:0.82rem;">
+      <div class="muted">Connect to start receiving real-time events...</div>
+    </div>
+  </div>
+
+<script>
+const ACCOUNT_KEY = 'selected_account_id';
+const LIVE_KEY = 'selected_is_live';
+
+/* ── Init ─────────────────────────────────────────────────────────────── */
+
+async function init() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('added') === '1') {
+    const count = params.get('accounts');
+    const failed = params.get('failed_discovery');
+    if (failed) {
+      toast('Account added but discovery failed — reconnect to resolve.', 'error');
+    } else {
+      toast(`Account${count > 1 ? 's' : ''} added successfully (${count}).`, 'success');
+    }
+    window.history.replaceState({}, document.title, '/');
+  }
+  await refreshSavedAccounts();
+}
+
+/* ── Saved accounts ───────────────────────────────────────────────────── */
+
+async function refreshSavedAccounts() {
+  const div = document.getElementById('saved-accounts-list');
+  try {
+    const res = await api('/api/accounts-saved');
+    renderSavedAccounts(res.accounts || []);
+  } catch (e) {
+    div.innerHTML = '<div class="error">Failed to load saved accounts: ' + e.message + '</div>';
+  }
+}
+
+function renderSavedAccounts(accounts) {
+  const div = document.getElementById('saved-accounts-list');
+  if (!accounts.length) {
+    div.innerHTML = '<div class="muted">No saved accounts. Click <strong>+ Add Account</strong> to authorise a cTrader account.</div>';
+    return;
+  }
+
+  // Group by cTID (userId) — one cTrader user can have many broker accounts
+  const byCtId = {};
+  for (const a of accounts) {
+    const uid = a.userId || 'unknown';
+    if (!byCtId[uid]) byCtId[uid] = [];
+    byCtId[uid].push(a);
+  }
+
+  let html = '';
+  const selectedId = localStorage.getItem(ACCOUNT_KEY);
+
+  for (const [uid, accs] of Object.entries(byCtId)) {
+    html += `<div style="margin: 0 0 0.5rem; font-weight:700; font-size:1rem;">cTID (userId): <span style="font-family:monospace;color:#0d6efd;">${uid}</span></div>`;
+    html += '<table><tr><th>accountId</th><th>accountNumber</th><th>Type</th><th>brokerName</th><th>depositCurrency</th><th>leverage</th><th>accountStatus</th><th>Actions</th></tr>';
+
+    for (const a of accs) {
+      const isSelected = selectedId == a.accountId;
+      const rowClass = isSelected ? 'selected-row' : '';
+      const typeBadge = a.live === true ? '<span class="badge badge-live">Live</span>' :
+                        a.live === false ? '<span class="badge badge-demo">Demo</span>' : '<span class="badge">—</span>';
+
+      html += `<tr class="account-row ${rowClass}">
+        <td><span style="font-family:monospace;font-size:0.9rem;">${a.accountId}</span></td>
+        <td>${a.accountNumber || '—'}</td>
+        <td>${typeBadge}</td>
+        <td>${a.brokerName || '—'}${a.brokerTitle && a.brokerTitle !== a.brokerName ? '<br><span class="muted" style="font-size:0.8rem;">' + a.brokerTitle + '</span>' : ''}</td>
+        <td>${a.depositCurrency || '—'}</td>
+        <td>${a.leverage ? '1:' + a.leverage : '—'}</td>
+        <td>${a.accountStatus || '—'}</td>
+        <td>
+          <button class="btn btn-small" onclick="loadAccount('${a.accountId}', ${a.live === true ? 1 : 0})">Load</button>
+          <button class="btn btn-secondary btn-small" onclick="removeAccount('${a.accountId}')">Remove</button>
+        </td>
+      </tr>`;
+    }
+    html += '</table>';
+  }
+
+  div.innerHTML = html;
+}
+
+function addAccount() { window.location.href = '/api/connect'; }
+
+async function removeAccount(accountId) {
+  if (!confirm('Remove account ' + accountId + '?')) return;
+  try {
+    const res = await api('/api/accounts/' + accountId, 'DELETE');
+    if (res.removed) {
+      toast('Account removed.', 'success');
+      if (localStorage.getItem(ACCOUNT_KEY) === accountId) {
+        localStorage.removeItem(ACCOUNT_KEY);
+        localStorage.removeItem(LIVE_KEY);
+        document.getElementById('rest-card').classList.add('hidden');
+        document.getElementById('tcp-card').classList.add('hidden');
+      }
+      await refreshSavedAccounts();
+    } else {
+      toast('Account not found.', 'error');
+    }
+  } catch (e) {
+    toast('Error: ' + e.message, 'error');
+  }
+}
+
+async function loadAccount(id, isLive) {
+  localStorage.setItem(ACCOUNT_KEY, id);
+  localStorage.setItem(LIVE_KEY, isLive ? '1' : '0');
+  await refreshSavedAccounts();
+  await fetchData();
+}
+
+/* ── Data fetch & render ──────────────────────────────────────────────── */
+
+async function fetchData() {
+  const id = localStorage.getItem(ACCOUNT_KEY);
+  if (!id) { alert('Please select an account first.'); return; }
+  const isLive = localStorage.getItem(LIVE_KEY) === '1';
+
+  document.getElementById('rest-card').classList.remove('hidden');
+  document.getElementById('tcp-card').classList.remove('hidden');
+  document.getElementById('rest-content').innerHTML = '<div class="loading">Fetching REST metadata...</div>';
+  document.getElementById('tcp-content').innerHTML = '<div class="loading">Fetching TCP trading data...</div>';
+
+  try {
+    const data = await api('/api/data', 'POST', { account_id: parseInt(id), is_live: isLive });
+    renderRest(data.rest);
+    renderTcp(data.tcp);
+  } catch (e) {
+    const err = '<div class="error">' + e.message + '</div>';
+    document.getElementById('rest-content').innerHTML = err;
+    document.getElementById('tcp-content').innerHTML = err;
+  }
+}
+
+function renderRest(r) {
+  if (!r) { document.getElementById('rest-content').innerHTML = '<div class="muted">No REST data.</div>'; return; }
+  const md = r.moneyDigits != null ? r.moneyDigits : 2;
+  const divisor = Math.pow(10, md);
+  const bal = r.balance != null ? (r.balance / divisor).toFixed(md) : '—';
+
+  let html = '<div class="grid grid-3">';
+  html += '<div class="stat"><div class="stat-value">' + r.accountId + '</div><div class="stat-label">accountId</div></div>';
+  html += '<div class="stat"><div class="stat-value">' + (r.accountNumber || '—') + '</div><div class="stat-label">accountNumber</div></div>';
+  html += '<div class="stat"><div class="stat-value">' + bal + '</div><div class="stat-label">balance (/' + divisor + ')</div></div>';
+  html += '<div class="stat"><div class="stat-value">' + (r.brokerName || '—') + '</div><div class="stat-label">brokerName</div></div>';
+  html += '<div class="stat"><div class="stat-value">' + (r.brokerTitle || '—') + '</div><div class="stat-label">brokerTitle</div></div>';
+  html += '<div class="stat"><div class="stat-value">' + (r.depositCurrency || '—') + '</div><div class="stat-label">depositCurrency</div></div>';
+  html += '<div class="stat"><div class="stat-value">1:' + (r.leverage || '—') + '</div><div class="stat-label">leverage</div></div>';
+  html += '<div class="stat"><div class="stat-value">' + (r.leverageInCents || '—') + '</div><div class="stat-label">leverageInCents</div></div>';
+  html += '<div class="stat"><div class="stat-value">' + (r.accountStatus || '—') + '</div><div class="stat-label">accountStatus</div></div>';
+  html += '<div class="stat"><div class="stat-value">' + (r.traderAccountType || '—') + '</div><div class="stat-label">traderAccountType</div></div>';
+  html += '<div class="stat"><div class="stat-value">' + (r.moneyDigits != null ? r.moneyDigits : '—') + '</div><div class="stat-label">moneyDigits</div></div>';
+  html += '<div class="stat"><div class="stat-value">' + (r.swapFree === true ? 'Yes' : r.swapFree === false ? 'No' : '—') + '</div><div class="stat-label">swapFree</div></div>';
+  html += '</div>';
+
+  html += '<details style="margin-top:1rem;"><summary class="muted" style="cursor:pointer;">Raw REST response</summary>';
+  html += '<pre class="raw">' + JSON.stringify(r, null, 2) + '</pre></details>';
+
+  document.getElementById('rest-content').innerHTML = html;
+}
+
+function renderTcp(d) {
+  if (!d) { document.getElementById('tcp-content').innerHTML = '<div class="muted">No TCP data.</div>'; return; }
+  const md = d.money_digits || 2;
+  const divisor = Math.pow(10, md);
+  const fmt = n => typeof n === 'number' ? (n).toFixed(md) : String(n);
+
+  let html = '<div class="grid">';
+  html += '<div class="stat"><div class="stat-value">' + fmt(d.balance) + '</div><div class="stat-label">balance</div></div>';
+  html += '<div class="stat"><div class="stat-value">' + fmt(d.equity) + '</div><div class="stat-label">equity</div></div>';
+  html += '<div class="stat"><div class="stat-value">' + fmt(d.unrealized_pnl) + '</div><div class="stat-label">unrealizedPnL</div></div>';
+  html += '<div class="stat"><div class="stat-value">' + d.leverage + ':1</div><div class="stat-label">leverage</div></div>';
+  html += '</div>';
+
+  html += '<div style="margin-top:1rem;" class="muted">brokerName: ' + (d.broker_name || '—') + ' | accountType: ' + d.account_type + ' | moneyDigits: ' + d.money_digits + '</div>';
+
+  if (d.positions.length) {
+    html += '<div class="section-title" style="margin-top:1.5rem;">Open Positions (' + d.positions.length + ')</div>';
+    html += '<table><tr><th>symbol</th><th>side</th><th>volume</th><th>openPrice</th><th>swap</th><th>commission</th><th>SL</th><th>TP</th></tr>';
+    for (const p of d.positions) {
+      html += '<tr><td>' + p.symbol + '</td><td><span class="badge badge-' + p.side.toLowerCase() + '">' + p.side + '</span></td><td>' + p.volume + '</td><td>' + fmt(p.open_price) + '</td><td>' + fmt(p.swap) + '</td><td>' + fmt(p.commission) + '</td><td>' + (p.stop_loss ? fmt(p.stop_loss) : '—') + '</td><td>' + (p.take_profit ? fmt(p.take_profit) : '—') + '</td></tr>';
+    }
+    html += '</table>';
+  } else {
+    html += '<div class="section-title" style="margin-top:1.5rem;">Open Positions</div><div class="muted">No open positions.</div>';
+  }
+
+  if (d.pending_orders.length) {
+    html += '<div class="section-title" style="margin-top:1.5rem;">Pending Orders (' + d.pending_orders.length + ')</div>';
+    html += '<table><tr><th>symbol</th><th>side</th><th>type</th><th>volume</th><th>limitPrice</th><th>stopPrice</th><th>SL</th><th>TP</th></tr>';
+    for (const o of d.pending_orders) {
+      html += '<tr><td>' + o.symbol + '</td><td><span class="badge badge-' + o.side.toLowerCase() + '">' + o.side + '</span></td><td>' + o.order_type + '</td><td>' + o.volume + '</td><td>' + (o.limit_price ? fmt(o.limit_price) : '—') + '</td><td>' + (o.stop_price ? fmt(o.stop_price) : '—') + '</td><td>' + (o.stop_loss ? fmt(o.stop_loss) : '—') + '</td><td>' + (o.take_profit ? fmt(o.take_profit) : '—') + '</td></tr>';
+    }
+    html += '</table>';
+  } else {
+    html += '<div class="section-title" style="margin-top:1.5rem;">Pending Orders</div><div class="muted">No pending orders.</div>';
+  }
+
+  if (d.deals_24h.length) {
+    html += '<div class="section-title" style="margin-top:1.5rem;">24h Deals (' + d.deals_24h.length + ')</div>';
+    html += '<table><tr><th>symbol</th><th>side</th><th>volume</th><th>price</th><th>commission</th><th>status</th></tr>';
+    for (const deal of d.deals_24h) {
+      html += '<tr><td>' + deal.symbol + '</td><td><span class="badge badge-' + deal.side.toLowerCase() + '">' + deal.side + '</span></td><td>' + deal.volume + '</td><td>' + fmt(deal.price) + '</td><td>' + fmt(deal.commission) + '</td><td>' + deal.status + '</td></tr>';
+    }
+    html += '</table>';
+  } else {
+    html += '<div class="section-title" style="margin-top:1.5rem;">24h Deals</div><div class="muted">No deals in the last 24 hours.</div>';
+  }
+
+  if (d.orders_24h.length) {
+    html += '<div class="section-title" style="margin-top:1.5rem;">24h Order History (' + d.orders_24h.length + ')</div>';
+    html += '<table><tr><th>symbol</th><th>side</th><th>type</th><th>volume</th><th>status</th></tr>';
+    for (const o of d.orders_24h) {
+      html += '<tr><td>' + o.symbol + '</td><td><span class="badge badge-' + o.side.toLowerCase() + '">' + o.side + '</span></td><td>' + o.order_type + '</td><td>' + o.volume + '</td><td>' + o.status + '</td></tr>';
+    }
+    html += '</table>';
+  } else {
+    html += '<div class="section-title" style="margin-top:1.5rem;">24h Order History</div><div class="muted">No orders in the last 24 hours.</div>';
+  }
+
+  html += '<details style="margin-top:1rem;"><summary class="muted" style="cursor:pointer;">Raw TCP response</summary>';
+  html += '<pre class="raw">' + JSON.stringify(d, null, 2) + '</pre></details>';
+
+  document.getElementById('tcp-content').innerHTML = html;
+}
+
+/* ── Utilities ────────────────────────────────────────────────────────── */
+
+async function api(path, method='GET', body=null) {
+  const opts = { method, headers: {} };
+  if (body) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { const msg = data.error || data.detail || ('HTTP ' + res.status); throw new Error(msg); }
+  return data;
+}
+
+function toast(message, type='success') {
+  const el = document.createElement('div');
+  el.className = 'toast toast-' + type;
+  el.textContent = message;
+  document.body.appendChild(el);
+  setTimeout(() => { el.remove(); }, 3000);
+}
+
+/* ── Multi-account trade panel ────────────────────────────────────────── */
+
+function populateTradeAccounts() {
+  const select = document.getElementById('trade-accounts');
+  api('/api/accounts-saved').then(res => {
+    select.innerHTML = '';
+    for (const a of res.accounts || []) {
+      const opt = document.createElement('option');
+      opt.value = a.accountId;
+      opt.textContent = `${a.accountId} (${a.brokerName || '—'}) ${a.live ? '[Live]' : '[Demo]'}`;
+      select.appendChild(opt);
+    }
+  }).catch(() => {});
+}
+
+function toggleTradeAll() {
+  const all = document.getElementById('trade-all').checked;
+  document.getElementById('trade-accounts').disabled = all;
+}
+
+async function placeTrade(side) {
+  const all = document.getElementById('trade-all').checked;
+  const select = document.getElementById('trade-accounts');
+  const accountIds = all ? 'all' : Array.from(select.selectedOptions).map(o => parseInt(o.value));
+  const symbolId = parseInt(document.getElementById('trade-symbol').value);
+  const volume = parseFloat(document.getElementById('trade-volume').value) || 0;
+
+  if (!all && (!accountIds || !accountIds.length)) {
+    toast('Select at least one account.', 'error');
+    return;
+  }
+  if (volume <= 0) {
+    toast('Volume must be greater than 0.', 'error');
+    return;
+  }
+
+  const resDiv = document.getElementById('trade-result');
+  resDiv.innerHTML = '<span class="loading">Submitting order...</span>';
+  try {
+    const res = await api('/api/trade', 'POST', {
+      account_ids: accountIds,
+      symbol_id: symbolId,
+      order_type: 'MARKET',
+      trade_side: side,
+      volume_lots: volume,
+      label: 'dashboard-demo'
+    });
+    const ok = res.results.filter(r => r.success).length;
+    const fail = res.results.filter(r => !r.success).length;
+    resDiv.innerHTML = `<div class="toast toast-${fail ? 'error' : 'success'}" style="position:static;animation:none;display:inline-block;">${ok} accepted, ${fail} failed.</div>`;
+    if (fail) {
+      resDiv.innerHTML += '<pre class="raw" style="margin-top:0.5rem;">' + JSON.stringify(res, null, 2) + '</pre>';
+    }
+    toast(`${side} order sent to ${ok} account(s).`, fail ? 'error' : 'success');
+  } catch (e) {
+    resDiv.innerHTML = '<div class="error">' + e.message + '</div>';
+    toast('Trade failed: ' + e.message, 'error');
+  }
+}
+
+async function connectAll() {
+  try {
+    const res = await api('/api/connect-all', 'POST');
+    toast(`Demo: ${res.demo_accounts.length} accounts, Live: ${res.live_accounts.length} accounts`, 'success');
+  } catch (e) {
+    toast('Connect failed: ' + e.message, 'error');
+  }
+}
+
+async function subscribeSpots() {
+  const id = localStorage.getItem(ACCOUNT_KEY);
+  const isLive = localStorage.getItem(LIVE_KEY) === '1';
+  if (!id) { toast('Select an account first.', 'error'); return; }
+  try {
+    await api('/api/subscribe-spots', 'POST', { account_id: parseInt(id), symbol_ids: [1], is_live: isLive });
+    toast('Subscribed to EURUSD spot.', 'success');
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ action: 'subscribe_spots', account_id: parseInt(id), symbol_ids: [1], is_live: isLive }));
+    }
+  } catch (e) {
+    toast('Subscribe failed: ' + e.message, 'error');
+  }
+}
+
+/* ── WebSocket event stream ───────────────────────────────────────────── */
+
+let ws = null;
+let eventCount = 0;
+
+function toggleWebSocket() {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.close();
+  } else {
+    connectWebSocket();
+  }
+}
+
+function connectWebSocket() {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const url = protocol + '//' + window.location.host + '/ws/events';
+  ws = new WebSocket(url);
+
+  const status = document.getElementById('ws-status');
+  const btn = document.getElementById('ws-btn');
+
+  ws.onopen = () => {
+    status.textContent = 'Connected';
+    status.className = 'badge badge-buy';
+    btn.textContent = 'Disconnect WebSocket';
+    toast('WebSocket connected — receiving events for all accounts', 'success');
+  };
+
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'CONNECTED' || msg.type === 'PONG') return;
+      appendEvent(msg);
+    } catch (e) {
+      console.error('WS parse error', e);
+    }
+  };
+
+  ws.onerror = () => {
+    status.textContent = 'Error';
+    status.className = 'badge badge-sell';
+    toast('WebSocket error', 'error');
+  };
+
+  ws.onclose = () => {
+    status.textContent = 'Disconnected';
+    status.className = 'badge';
+    btn.textContent = 'Connect WebSocket';
+    ws = null;
+  };
+}
+
+function appendEvent(msg) {
+  const log = document.getElementById('events-log');
+  if (log.querySelector('.muted')) log.innerHTML = '';
+  eventCount++;
+  document.getElementById('event-count').textContent = eventCount;
+
+  const envClass = msg.environment === 'live' ? 'badge-sell' : 'badge-demo';
+  const typeClass = msg.type === 'EXECUTION' ? 'badge-buy' : msg.type === 'ORDER_ERROR' ? 'badge-sell' : '';
+
+  const line = document.createElement('div');
+  line.style.cssText = 'margin-bottom:0.4rem;border-bottom:1px solid #2a2a2a;padding-bottom:0.3rem;';
+  line.innerHTML = `
+    <span class="badge ${envClass}">${msg.environment}</span>
+    <span class="badge ${typeClass}">${msg.type}</span>
+    <span style="color:#888;">${new Date(msg.timestamp * 1000).toLocaleTimeString()}</span>
+    <span style="font-weight:600;color:#0d6efd;">#${msg.accountId}</span>
+    <span>${formatEventSummary(msg)}</span>
+    <details style="margin-top:0.25rem;"><summary style="cursor:pointer;color:#888;font-size:0.75rem;">Raw</summary><pre class="raw" style="margin:0;">${JSON.stringify(msg.data, null, 2)}</pre></details>
+  `;
+  log.prepend(line);
+}
+
+function formatEventSummary(msg) {
+  const d = msg.data || {};
+  if (msg.type === 'EXECUTION') {
+    return `${d.executionType || ''} ${d.side || ''} ${d.volumeLots != null ? d.volumeLots + ' lots' : ''} ${d.symbolName || ''} @ ${d.price != null ? d.price : '—'}`;
+  }
+  if (msg.type === 'SPOT') {
+    return `${d.symbolName || d.symbolId} B:${d.bid} A:${d.ask}`;
+  }
+  if (msg.type === 'TRADER_UPDATE') {
+    return `balance=${d.balance != null ? d.balance.toFixed(2) : '—'} equity=${d.equity != null ? d.equity.toFixed(2) : '—'}`;
+  }
+  if (msg.type === 'MARGIN') {
+    return `position=${d.positionId} usedMargin=${d.usedMargin}`;
+  }
+  if (msg.type === 'ORDER_ERROR') {
+    return `${d.errorCode}: ${d.description || ''}`;
+  }
+  if (msg.type === 'ACCOUNT_AUTH') {
+    return d.status;
+  }
+  return '';
+}
+
+function clearEvents() {
+  document.getElementById('events-log').innerHTML = '<div class="muted">Event log cleared.</div>';
+  eventCount = 0;
+  document.getElementById('event-count').textContent = '0';
+}
+
+const originalInit = init;
+init = async function() {
+  await originalInit();
+  populateTradeAccounts();
+};
+
+// Start the dashboard.
+init();
+</script>
+</body>
+</html>
