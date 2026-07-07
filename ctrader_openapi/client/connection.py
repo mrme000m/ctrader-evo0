@@ -196,6 +196,22 @@ class MultiAccountConnection:
     ) -> None:
         await self._market_data.subscribe_depth(account_id, symbol_ids)
 
+    async def get_asset_list(self, account_id: int) -> Any:
+        return await self._market_data.get_asset_list(account_id)
+
+    async def get_asset_class_list(self, account_id: int) -> Any:
+        return await self._market_data.get_asset_class_list(account_id)
+
+    async def get_symbol_category_list(self, account_id: int) -> Any:
+        return await self._market_data.get_symbol_category_list(account_id)
+
+    async def get_symbols_for_conversion(
+        self, account_id: int, symbol_id: int
+    ) -> Any:
+        return await self._market_data.get_symbols_for_conversion(
+            account_id, symbol_id
+        )
+
     # ── Trading ────────────────────────────────────────────────────────────────
 
     async def send_order(
@@ -233,6 +249,46 @@ class MultiAccountConnection:
             comment=comment,
         )
         return await self._execution.submit(req)
+
+    async def get_cash_flow_history(
+        self, account_id: int, from_timestamp: int, to_timestamp: int
+    ) -> Any:
+        return await self._execution.get_cash_flow_history(
+            account_id, from_timestamp, to_timestamp
+        )
+
+    async def get_deal_list_by_position_id(
+        self, account_id: int, position_id: int
+    ) -> Any:
+        return await self._execution.get_deal_list_by_position_id(
+            account_id, position_id
+        )
+
+    async def get_order_list_by_position_id(
+        self, account_id: int, position_id: int
+    ) -> Any:
+        return await self._execution.get_order_list_by_position_id(
+            account_id, position_id
+        )
+
+    async def get_deal_offset_list(self, account_id: int, deal_id: int) -> Any:
+        return await self._execution.get_deal_offset_list(account_id, deal_id)
+
+    async def get_margin_call_list(self, account_id: int) -> Any:
+        return await self._execution.get_margin_call_list(account_id)
+
+    async def update_margin_call(self, account_id: int, margin_call: Any) -> Any:
+        return await self._execution.update_margin_call(account_id, margin_call)
+
+    async def get_dynamic_leverage_by_id(
+        self, account_id: int, leverage_id: int
+    ) -> Any:
+        return await self._execution.get_dynamic_leverage_by_id(
+            account_id, leverage_id
+        )
+
+    async def get_ctid_profile_by_token(self, access_token: str) -> Any:
+        return await self._execution.get_ctid_profile_by_token(access_token)
 
     # ── Symbol metadata helpers ────────────────────────────────────────────────
 
@@ -405,11 +461,14 @@ class MultiAccountConnection:
             ProtoOAClientDisconnectEvent,
             ProtoOADepthEvent,
             ProtoOAExecutionEvent,
+            ProtoOAMarginCallTriggerEvent,
+            ProtoOAMarginCallUpdateEvent,
             ProtoOAMarginChangedEvent,
             ProtoOAOrderErrorEvent,
             ProtoOASpotEvent,
             ProtoOASymbolChangedEvent,
             ProtoOATraderUpdatedEvent,
+            ProtoOATrailingSLChangedEvent,
         )
 
         self._protocol.subscribe(
@@ -434,6 +493,18 @@ class MultiAccountConnection:
         self._protocol.subscribe(
             ProtoOAClientDisconnectEvent().payloadType,
             self._on_client_disconnect,
+        )
+        self._protocol.subscribe(
+            ProtoOATrailingSLChangedEvent().payloadType,
+            self._on_trailing_sl_changed,
+        )
+        self._protocol.subscribe(
+            ProtoOAMarginCallTriggerEvent().payloadType,
+            self._on_margin_call_trigger,
+        )
+        self._protocol.subscribe(
+            ProtoOAMarginCallUpdateEvent().payloadType,
+            self._on_margin_call_update,
         )
         # Market-data handlers are wired here because MarketDataManager is
         # created with auto_subscribe=False in this orchestrator.
@@ -669,6 +740,36 @@ class MultiAccountConnection:
                 account_id,
                 {"reason": reason},
             )
+
+    async def _on_trailing_sl_changed(self, msg: Any) -> None:
+        await self._emit(
+            "TRAILING_SL_CHANGED",
+            msg.ctidTraderAccountId,
+            {
+                "positionId": getattr(msg, "positionId", None),
+                "orderId": getattr(msg, "orderId", None),
+                "stopPrice": getattr(msg, "stopPrice", None),
+                "utcLastUpdateTimestamp": getattr(msg, "utcLastUpdateTimestamp", None),
+            },
+        )
+
+    async def _on_margin_call_trigger(self, msg: Any) -> None:
+        await self._emit(
+            "MARGIN_CALL_TRIGGER",
+            msg.ctidTraderAccountId,
+            {
+                "marginCall": getattr(msg, "marginCall", None),
+            },
+        )
+
+    async def _on_margin_call_update(self, msg: Any) -> None:
+        await self._emit(
+            "MARGIN_CALL_UPDATE",
+            msg.ctidTraderAccountId,
+            {
+                "marginCall": getattr(msg, "marginCall", None),
+            },
+        )
 
 
 class MultiAccountSessionManager:

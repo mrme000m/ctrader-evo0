@@ -141,6 +141,7 @@ class OrderRequest:
     base_slippage_price: float | None = None  # For MARKET_RANGE orders
     guaranteed_stop_loss: bool | None = None
     trailing_stop_loss: bool | None = None
+    stop_trigger_method: str | None = None   # "TRADE" | "OPPOSITE" | "DOUBLE_TRADE" | "DOUBLE_OPPOSITE"
 
     def __post_init__(self) -> None:
         self.order_type = self.order_type.upper()

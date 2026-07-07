@@ -14,23 +14,27 @@ from typing import Any
 from ctrader_openapi.client.messages import (
     ProtoOADepthEvent,
     ProtoOAGetTickDataReq,
+    ProtoOAGetTickDataRes,
     ProtoOAGetTrendbarsReq,
+    ProtoOAGetTrendbarsRes,
     ProtoOASpotEvent,
     ProtoOASubscribeDepthQuotesReq,
     ProtoOASubscribeLiveTrendbarReq,
     ProtoOASubscribeSpotsReq,
     ProtoOASymbolByIdReq,
+    ProtoOASymbolCategoryListReq,
     ProtoOASymbolChangedEvent,
+    ProtoOASymbolsForConversionReq,
     ProtoOASymbolsListReq,
+    ProtoOAAssetListReq,
+    ProtoOAAssetClassListReq,
     ProtoOAUnsubscribeSpotsReq,
 )
 from ctrader_openapi.client.protocol import CTraderProtocolClient
 from ctrader_openapi.common.enums import TrendbarPeriod
 from ctrader_openapi.common.models import Bar, DepthQuote, SpotTick, SymbolInfo
-from ctrader_openapi.common.utils import (
-    price_from_relative,
-    volume_from_api,
-)
+
+from ctrader_openapi.common.utils import price_from_relative, volume_from_api
 from ctrader_openapi.storage.noop_store import NoOpTickStore
 from ctrader_openapi.storage.tick_store import TickStore
 
@@ -280,7 +284,8 @@ class MarketDataManager:
         from_timestamp: int = 0,
         to_timestamp: int = 0,
         count: int = 0,
-    ) -> Any:
+    ) -> list[Bar]:
+        """Fetch historical OHLCV bars and return parsed :class:`Bar` objects."""
         req = ProtoOAGetTrendbarsReq()
         req.ctidTraderAccountId = account_id
         req.symbolId = symbol_id
@@ -289,7 +294,8 @@ class MarketDataManager:
         req.toTimestamp = to_timestamp
         if count:
             req.count = count
-        return await (await self._proto.send(req))
+        res: ProtoOAGetTrendbarsRes = await (await self._proto.send(req))
+        return self._parse_trendbars_res(res, symbol_id, account_id)
 
     async def get_historical_ticks(
         self,
@@ -298,13 +304,87 @@ class MarketDataManager:
         from_timestamp: int,
         to_timestamp: int,
         quote_type: int = 1,
-    ) -> Any:
+    ) -> list[SpotTick]:
+        """Fetch historical tick data and return parsed :class:`SpotTick` objects."""
         req = ProtoOAGetTickDataReq()
         req.ctidTraderAccountId = account_id
         req.symbolId = symbol_id
         req.type = quote_type
-        req.from_ = from_timestamp
-        req.to = to_timestamp
+        req.fromTimestamp = from_timestamp
+        req.toTimestamp = to_timestamp
+        res: ProtoOAGetTickDataRes = await (await self._proto.send(req))
+        return self._parse_tick_data_res(res, symbol_id, account_id)
+
+    def _parse_trendbars_res(
+        self, res: ProtoOAGetTrendbarsRes, symbol_id: int, account_id: int
+    ) -> list[Bar]:
+        """Convert a ``ProtoOAGetTrendbarsRes`` into domain :class:`Bar` objects."""
+        bars: list[Bar] = []
+        name = self._name(symbol_id)
+        digits = self._digits(symbol_id)
+        for tb in getattr(res, "trendbar", []):
+            low = price_from_relative(tb.low, digits)
+            bars.append(
+                Bar(
+                    symbol_id=symbol_id,
+                    symbol_name=name,
+                    period=TrendbarPeriod.from_value(tb.period).value,
+                    open=price_from_relative(tb.low + tb.deltaOpen, digits),
+                    high=price_from_relative(tb.low + tb.deltaHigh, digits),
+                    low=low,
+                    close=price_from_relative(tb.low + tb.deltaClose, digits),
+                    volume=volume_from_api(tb.volume),
+                    timestamp_ms=getattr(tb, "utcTimestampInMinutes", 0) * 60_000,
+                    account_id=account_id,
+                )
+            )
+        return bars
+
+    def _parse_tick_data_res(
+        self, res: ProtoOAGetTickDataRes, symbol_id: int, account_id: int
+    ) -> list[SpotTick]:
+        """Convert a ``ProtoOAGetTickDataRes`` into domain :class:`SpotTick` objects."""
+        ticks: list[SpotTick] = []
+        name = self._name(symbol_id)
+        digits = self._digits(symbol_id)
+        for td in getattr(res, "tickData", []):
+            ticks.append(
+                SpotTick(
+                    symbol_id=symbol_id,
+                    symbol_name=name,
+                    bid=price_from_relative(getattr(td, "bid", 0), digits),
+                    ask=price_from_relative(getattr(td, "ask", 0), digits),
+                    timestamp_ms=getattr(td, "timestamp", 0),
+                    account_id=account_id,
+                )
+            )
+        return ticks
+
+    # ── Symbol exploration ────────────────────────────────────────────────────
+
+    async def get_asset_list(self, account_id: int) -> Any:
+        """Fetch the list of assets available for the account."""
+        req = ProtoOAAssetListReq()
+        req.ctidTraderAccountId = account_id
+        return await (await self._proto.send(req))
+
+    async def get_asset_class_list(self, account_id: int) -> Any:
+        """Fetch the list of asset classes available for the account."""
+        req = ProtoOAAssetClassListReq()
+        req.ctidTraderAccountId = account_id
+        return await (await self._proto.send(req))
+
+    async def get_symbol_category_list(self, account_id: int) -> Any:
+        """Fetch the list of symbol categories available for the account."""
+        req = ProtoOASymbolCategoryListReq()
+        req.ctidTraderAccountId = account_id
+        return await (await self._proto.send(req))
+
+    async def get_symbols_for_conversion(self, account_id: int, symbol_id: int) -> Any:
+        """Fetch symbols that can be used for currency conversion related to a symbol."""
+        req = ProtoOASymbolsForConversionReq()
+        req.ctidTraderAccountId = account_id
+        req.symbolId = symbol_id
         return await (await self._proto.send(req))
 
     # ── Event handlers ─────────────────────────────────────────────────────────

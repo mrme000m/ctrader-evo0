@@ -32,6 +32,8 @@ from .enums import (
     OrderSide,
     OrderStatus,
     OrderType,
+    QuoteType,
+    StopTriggerMethod,
     TimeInForce,
     TransportMode,
     TrendbarPeriod,
@@ -91,6 +93,8 @@ __all__ = [
     "OrderStatus",
     "ExecutionType",
     "DealStatus",
+    "QuoteType",
+    "StopTriggerMethod",
     "TrendbarPeriod",
     # models
     "TokenData",

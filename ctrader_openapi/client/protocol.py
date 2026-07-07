@@ -24,6 +24,7 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAAccountAuthReq,
     ProtoOAAccountLogoutReq,
     ProtoOAApplicationAuthReq,
+    ProtoOAErrorRes,
     ProtoOAGetAccountListByAccessTokenReq,
     ProtoOAReconcileReq,
     ProtoOARefreshTokenReq,
@@ -175,16 +176,12 @@ class CTraderProtocolClient:
     @staticmethod
     def _try_extract_error(domain_obj: Any) -> CTraderProtocolError | None:
         """If ``domain_obj`` is a ``ProtoOAErrorRes``, build an exception."""
-        # ProtoOAErrorRes comes from OpenApiMessages_pb2.
-        if hasattr(domain_obj, "errorCode") and hasattr(domain_obj, "description"):
-            # Avoid matching unrelated messages that also have errorCode.
-            type_name = type(domain_obj).__name__
-            if type_name == "ProtoOAErrorRes":
-                return CTraderProtocolError(
-                    error_code=getattr(domain_obj, "errorCode", "UNKNOWN"),
-                    description=getattr(domain_obj, "description", None),
-                    retry_after=getattr(domain_obj, "retryAfter", None),
-                )
+        if isinstance(domain_obj, ProtoOAErrorRes):
+            return CTraderProtocolError(
+                error_code=getattr(domain_obj, "errorCode", "UNKNOWN"),
+                description=getattr(domain_obj, "description", None),
+                retry_after=getattr(domain_obj, "retryAfter", None),
+            )
         return None
 
     async def _run_handler(self, handler: HandlerFn, obj: Any) -> None:

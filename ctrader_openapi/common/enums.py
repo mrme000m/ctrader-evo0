@@ -12,7 +12,9 @@ from ctrader_open_api.messages.OpenApiModelMessages_pb2 import (
     ProtoOADealStatus,
     ProtoOAExecutionType,
     ProtoOAOrderStatus,
+    ProtoOAOrderTriggerMethod,
     ProtoOAOrderType,
+    ProtoOAQuoteType,
     ProtoOATimeInForce,
     ProtoOATradeSide,
     ProtoOATrendbarPeriod,
@@ -32,6 +34,7 @@ class OrderType(Enum):
     MARKET = "MARKET"
     LIMIT = "LIMIT"
     STOP = "STOP"
+    STOP_LOSS_TAKE_PROFIT = "STOP_LOSS_TAKE_PROFIT"
     STOP_LIMIT = "STOP_LIMIT"
     MARKET_RANGE = "MARKET_RANGE"
     UNKNOWN = "UNKNOWN"
@@ -119,10 +122,13 @@ class OrderStatus(Enum):
     @classmethod
     def from_value(cls, code: int) -> OrderStatus:
         try:
-            name = ProtoOAOrderStatus.Name(code)
+            name = ProtoOAOrderStatus.Name(code).removeprefix("ORDER_STATUS_")
             return cls[name]
         except Exception:
             return cls.UNKNOWN
+
+    def to_proto(self) -> int:
+        return int(ProtoOAOrderStatus.Value(f"ORDER_STATUS_{self.value}"))
 
 
 class ExecutionType(Enum):
@@ -150,13 +156,12 @@ class ExecutionType(Enum):
 class DealStatus(Enum):
     """ProtoOADealStatus values."""
 
-    ACCEPTED = "ACCEPTED"
+    FILLED = "FILLED"
+    PARTIALLY_FILLED = "PARTIALLY_FILLED"
     REJECTED = "REJECTED"
-    CANCELED = "CANCELED"
-    ROLLED_BACK = "ROLLED_BACK"
-    ROLLBACK_CANCELLED = "ROLLBACK_CANCELLED"
-    PENDING = "PENDING"
-    ROLLED_BACK_MARGIN = "ROLLED_BACK_MARGIN"
+    INTERNALLY_REJECTED = "INTERNALLY_REJECTED"
+    ERROR = "ERROR"
+    MISSED = "MISSED"
     UNKNOWN = "UNKNOWN"
 
     @classmethod
@@ -166,6 +171,49 @@ class DealStatus(Enum):
             return cls[name]
         except Exception:
             return cls.UNKNOWN
+
+    def to_proto(self) -> int:
+        return int(ProtoOADealStatus.Value(self.value))
+
+
+class QuoteType(Enum):
+    """ProtoOAQuoteType values for historical tick data requests."""
+
+    BID = "BID"
+    ASK = "ASK"
+    UNKNOWN = "UNKNOWN"
+
+    @classmethod
+    def from_value(cls, code: int) -> QuoteType:
+        try:
+            name = ProtoOAQuoteType.Name(code)
+            return cls[name]
+        except Exception:
+            return cls.UNKNOWN
+
+    def to_proto(self) -> int:
+        return int(ProtoOAQuoteType.Value(self.value))
+
+
+class StopTriggerMethod(Enum):
+    """ProtoOAOrderTriggerMethod values."""
+
+    TRADE = "TRADE"
+    OPPOSITE = "OPPOSITE"
+    DOUBLE_TRADE = "DOUBLE_TRADE"
+    DOUBLE_OPPOSITE = "DOUBLE_OPPOSITE"
+    UNKNOWN = "UNKNOWN"
+
+    @classmethod
+    def from_value(cls, code: int) -> StopTriggerMethod:
+        try:
+            name = ProtoOAOrderTriggerMethod.Name(code)
+            return cls[name]
+        except Exception:
+            return cls.UNKNOWN
+
+    def to_proto(self) -> int:
+        return int(ProtoOAOrderTriggerMethod.Value(self.value))
 
 
 class TrendbarPeriod(Enum):

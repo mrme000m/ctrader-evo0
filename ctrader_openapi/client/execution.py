@@ -20,9 +20,16 @@ from ctrader_openapi.client.messages import (
     ProtoOAAmendPositionSLTPReq,
     ProtoOACancelOrderReq,
     ProtoOAClosePositionReq,
+    ProtoOACashFlowHistoryListReq,
+    ProtoOADealListByPositionIdReq,
+    ProtoOADealOffsetListReq,
     ProtoOAExpectedMarginReq,
+    ProtoOAGetDynamicLeverageByIDReq,
     ProtoOAGetPositionUnrealizedPnLReq,
+    ProtoOAMarginCallListReq,
+    ProtoOAMarginCallUpdateReq,
     ProtoOANewOrderReq,
+    ProtoOAOrderListByPositionIdReq,
     ProtoOAReconcileReq,
 )
 from ctrader_openapi.client.protocol import CTraderProtocolClient
@@ -30,7 +37,7 @@ from ctrader_openapi.common.constants import (
     ORDER_REQUESTS_PER_SECOND,
     PRICE_SCALE,
 )
-from ctrader_openapi.common.enums import OrderSide, OrderType, TimeInForce
+from ctrader_openapi.common.enums import OrderSide, OrderType, StopTriggerMethod, TimeInForce
 from ctrader_openapi.common.models import OrderRequest
 from ctrader_openapi.common.utils import api_volume_to_lots, lots_to_api_volume
 
@@ -254,6 +261,102 @@ class ExecutionManager:
         msg.ctidTraderAccountId = account_id
         return await self._proto.send_wait(msg)
 
+    async def get_cash_flow_history(
+        self, account_id: int, from_timestamp: int, to_timestamp: int
+    ) -> Any:
+        """Fetch deposit/withdrawal history for a date range.
+
+        Parameters
+        ----------
+        account_id:
+            The cTID trader account ID.
+        from_timestamp:
+            Unix timestamp (ms) start of range.
+        to_timestamp:
+            Unix timestamp (ms) end of range. Max range is 1 week
+            (``to_timestamp - from_timestamp <= 604800000``).
+        """
+        await self._hist_limiter.acquire()
+        msg = ProtoOACashFlowHistoryListReq()
+        msg.ctidTraderAccountId = account_id
+        msg.fromTimestamp = from_timestamp
+        msg.toTimestamp = to_timestamp
+        return await self._proto.send_wait(msg)
+
+    async def get_deal_list_by_position_id(
+        self, account_id: int, position_id: int
+    ) -> Any:
+        """Fetch all deals associated with a specific position."""
+        await self._hist_limiter.acquire()
+        msg = ProtoOADealListByPositionIdReq()
+        msg.ctidTraderAccountId = account_id
+        msg.positionId = position_id
+        return await self._proto.send_wait(msg)
+
+    async def get_order_list_by_position_id(
+        self, account_id: int, position_id: int
+    ) -> Any:
+        """Fetch all orders associated with a specific position."""
+        await self._non_hist_limiter.acquire()
+        msg = ProtoOAOrderListByPositionIdReq()
+        msg.ctidTraderAccountId = account_id
+        msg.positionId = position_id
+        return await self._proto.send_wait(msg)
+
+    async def get_deal_offset_list(
+        self, account_id: int, deal_id: int
+    ) -> Any:
+        """Fetch deals that offset (and are offset by) a specific deal."""
+        await self._hist_limiter.acquire()
+        msg = ProtoOADealOffsetListReq()
+        msg.ctidTraderAccountId = account_id
+        msg.dealId = deal_id
+        return await self._proto.send_wait(msg)
+
+    async def get_margin_call_list(self, account_id: int) -> Any:
+        """Fetch current margin-call thresholds for the account."""
+        await self._non_hist_limiter.acquire()
+        msg = ProtoOAMarginCallListReq()
+        msg.ctidTraderAccountId = account_id
+        return await self._proto.send_wait(msg)
+
+    async def update_margin_call(
+        self, account_id: int, margin_call: Any
+    ) -> Any:
+        """Update a margin-call threshold for the account.
+
+        Parameters
+        ----------
+        account_id:
+            The cTID trader account ID.
+        margin_call:
+            A ``ProtoOAMarginCall`` protobuf object (or any object with
+            ``marginCallType`` and ``marginLevelThreshold`` attributes).
+        """
+        await self._non_hist_limiter.acquire()
+        msg = ProtoOAMarginCallUpdateReq()
+        msg.ctidTraderAccountId = account_id
+        # margin_call is a protobuf message; copy it field-by-field or assign directly.
+        msg.marginCall.CopyFrom(margin_call)
+        return await self._proto.send_wait(msg)
+
+    async def get_dynamic_leverage_by_id(
+        self, account_id: int, leverage_id: int
+    ) -> Any:
+        """Fetch dynamic leverage configuration by its ID."""
+        await self._non_hist_limiter.acquire()
+        msg = ProtoOAGetDynamicLeverageByIDReq()
+        msg.ctidTraderAccountId = account_id
+        msg.leverageId = leverage_id
+        return await self._proto.send_wait(msg)
+
+    async def get_ctid_profile_by_token(self, access_token: str) -> Any:
+        """Fetch cTID profile information using an access token."""
+        await self._non_hist_limiter.acquire()
+        msg = ProtoOAGetCtidProfileByTokenReq()
+        msg.accessToken = access_token
+        return await self._proto.send_wait(msg)
+
     # ── Order builders ─────────────────────────────────────────────────────────
 
     def _build_new_order(self, req: OrderRequest) -> Any:
@@ -301,6 +404,11 @@ class ExecutionManager:
             msg.guaranteedStopLoss = req.guaranteed_stop_loss
         if req.trailing_stop_loss is not None:
             msg.trailingStopLoss = req.trailing_stop_loss
+        if req.stop_trigger_method is not None:
+            try:
+                msg.stopTriggerMethod = StopTriggerMethod(req.stop_trigger_method.upper()).to_proto()
+            except Exception:
+                logger.warning("Unknown stopTriggerMethod: %s", req.stop_trigger_method)
 
         return msg
 

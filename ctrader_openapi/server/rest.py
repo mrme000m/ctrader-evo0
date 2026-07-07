@@ -318,9 +318,18 @@ class TradeRequest:
     stop_price: float | None = None
     stop_loss: float | None = None
     take_profit: float | None = None
+    relative_stop_loss: float | None = None
+    relative_take_profit: float | None = None
     time_in_force: str | None = None
     label: str | None = None
     comment: str | None = None
+    expiration_timestamp: int | None = None
+    position_id: int | None = None
+    slippage_in_points: int | None = None
+    base_slippage_price: float | None = None
+    guaranteed_stop_loss: bool | None = None
+    trailing_stop_loss: bool | None = None
+    stop_trigger_method: str | None = None
 
 
 async def api_trade(request: web.Request) -> web.Response:
@@ -345,9 +354,18 @@ async def api_trade(request: web.Request) -> web.Response:
             stop_price=body.get("stop_price"),
             stop_loss=body.get("stop_loss"),
             take_profit=body.get("take_profit"),
+            relative_stop_loss=body.get("relative_stop_loss"),
+            relative_take_profit=body.get("relative_take_profit"),
             time_in_force=body.get("time_in_force"),
             label=body.get("label"),
             comment=body.get("comment"),
+            expiration_timestamp=body.get("expiration_timestamp"),
+            position_id=body.get("position_id"),
+            slippage_in_points=body.get("slippage_in_points"),
+            base_slippage_price=body.get("base_slippage_price"),
+            guaranteed_stop_loss=body.get("guaranteed_stop_loss"),
+            trailing_stop_loss=body.get("trailing_stop_loss"),
+            stop_trigger_method=body.get("stop_trigger_method"),
         )
         result = await _execute_trade(manager, store, req)
         return web.json_response(result)
@@ -377,6 +395,300 @@ async def api_subscribe_spots(request: web.Request) -> web.Response:
         })
     except Exception as exc:
         logger.exception("subscribe_spots failed")
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+# ── New query endpoints ──────────────────────────────────────────────────────
+
+
+async def api_historical_bars(request: web.Request) -> web.Response:
+    manager = _manager(request)
+    store = _store(request)
+    body = await request.json()
+    account_id = int(body["account_id"])
+    symbol_id = int(body["symbol_id"])
+    period = body["period"]
+    from_ts = int(body.get("from_timestamp", 0))
+    to_ts = int(body.get("to_timestamp", 0))
+    count = int(body.get("count", 0))
+    is_live = bool(body.get("is_live", False))
+
+    try:
+        await _ensure_accounts_added(manager, store)
+        await _ensure_conn(manager, is_live)
+        conn = manager.get_connection(is_live)
+        bars = await conn.market_data.get_historical_bars(
+            account_id, symbol_id, period, from_ts, to_ts, count
+        )
+        return web.json_response({
+            "bars": [
+                {
+                    "timestamp_ms": b.timestamp_ms,
+                    "open": b.open,
+                    "high": b.high,
+                    "low": b.low,
+                    "close": b.close,
+                    "volume": b.volume,
+                }
+                for b in bars
+            ]
+        })
+    except Exception as exc:
+        logger.exception("historical_bars failed")
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+async def api_historical_ticks(request: web.Request) -> web.Response:
+    manager = _manager(request)
+    store = _store(request)
+    body = await request.json()
+    account_id = int(body["account_id"])
+    symbol_id = int(body["symbol_id"])
+    from_ts = int(body["from_timestamp"])
+    to_ts = int(body["to_timestamp"])
+    quote_type = int(body.get("quote_type", 1))
+    is_live = bool(body.get("is_live", False))
+
+    try:
+        await _ensure_accounts_added(manager, store)
+        await _ensure_conn(manager, is_live)
+        conn = manager.get_connection(is_live)
+        ticks = await conn.market_data.get_historical_ticks(
+            account_id, symbol_id, from_ts, to_ts, quote_type
+        )
+        return web.json_response({
+            "ticks": [
+                {
+                    "timestamp_ms": t.timestamp_ms,
+                    "bid": t.bid,
+                    "ask": t.ask,
+                }
+                for t in ticks
+            ]
+        })
+    except Exception as exc:
+        logger.exception("historical_ticks failed")
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+async def api_cash_flow(request: web.Request) -> web.Response:
+    manager = _manager(request)
+    store = _store(request)
+    body = await request.json()
+    account_id = int(body["account_id"])
+    from_ts = int(body["from_timestamp"])
+    to_ts = int(body["to_timestamp"])
+    is_live = bool(body.get("is_live", False))
+
+    try:
+        await _ensure_accounts_added(manager, store)
+        await _ensure_conn(manager, is_live)
+        conn = manager.get_connection(is_live)
+        result = await conn.get_cash_flow_history(account_id, from_ts, to_ts)
+        return web.json_response({
+            "deposit_withdraw": [
+                {"type": getattr(d, "type", None), "amount": getattr(d, "amount", 0)}
+                for d in getattr(result, "depositWithdraw", [])
+            ]
+        })
+    except Exception as exc:
+        logger.exception("cash_flow failed")
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+async def api_symbol_categories(request: web.Request) -> web.Response:
+    manager = _manager(request)
+    store = _store(request)
+    body = await request.json()
+    account_id = int(body["account_id"])
+    is_live = bool(body.get("is_live", False))
+
+    try:
+        await _ensure_accounts_added(manager, store)
+        await _ensure_conn(manager, is_live)
+        conn = manager.get_connection(is_live)
+        result = await conn.get_symbol_category_list(account_id)
+        return web.json_response({
+            "categories": [
+                {
+                    "id": getattr(c, "id", None),
+                    "name": getattr(c, "name", None),
+                }
+                for c in getattr(result, "symbolCategory", [])
+            ]
+        })
+    except Exception as exc:
+        logger.exception("symbol_categories failed")
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+async def api_assets(request: web.Request) -> web.Response:
+    manager = _manager(request)
+    store = _store(request)
+    body = await request.json()
+    account_id = int(body["account_id"])
+    is_live = bool(body.get("is_live", False))
+
+    try:
+        await _ensure_accounts_added(manager, store)
+        await _ensure_conn(manager, is_live)
+        conn = manager.get_connection(is_live)
+        result = await conn.get_asset_list(account_id)
+        return web.json_response({
+            "assets": [
+                {
+                    "assetId": getattr(a, "assetId", None),
+                    "name": getattr(a, "name", None),
+                    "displayName": getattr(a, "displayName", None),
+                }
+                for a in getattr(result, "asset", [])
+            ]
+        })
+    except Exception as exc:
+        logger.exception("assets failed")
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+async def api_expected_margin(request: web.Request) -> web.Response:
+    manager = _manager(request)
+    store = _store(request)
+    body = await request.json()
+    account_id = int(body["account_id"])
+    symbol_id = int(body["symbol_id"])
+    volume_lots = float(body["volume_lots"])
+    is_live = bool(body.get("is_live", False))
+
+    try:
+        await _ensure_accounts_added(manager, store)
+        await _ensure_conn(manager, is_live)
+        conn = manager.get_connection(is_live)
+        result = await conn.execution.get_expected_margin(
+            account_id, symbol_id, volume_lots
+        )
+        return web.json_response({
+            "margin": [
+                {
+                    "symbolId": getattr(m, "symbolId", None),
+                    "margin": getattr(m, "margin", 0),
+                }
+                for m in getattr(result, "margin", [])
+            ]
+        })
+    except Exception as exc:
+        logger.exception("expected_margin failed")
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+async def api_unrealized_pnl(request: web.Request) -> web.Response:
+    manager = _manager(request)
+    store = _store(request)
+    body = await request.json()
+    account_id = int(body["account_id"])
+    is_live = bool(body.get("is_live", False))
+
+    try:
+        await _ensure_accounts_added(manager, store)
+        await _ensure_conn(manager, is_live)
+        conn = manager.get_connection(is_live)
+        result = await conn.execution.get_unrealized_pnl(account_id)
+        return web.json_response({
+            "positionUnrealizedPnL": [
+                {
+                    "positionId": getattr(p, "positionId", None),
+                    "netUnrealizedPnL": getattr(p, "netUnrealizedPnL", 0),
+                    "grossUnrealizedPnL": getattr(p, "grossUnrealizedPnL", 0),
+                }
+                for p in getattr(result, "positionUnrealizedPnL", [])
+            ]
+        })
+    except Exception as exc:
+        logger.exception("unrealized_pnl failed")
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+async def api_margin_calls(request: web.Request) -> web.Response:
+    manager = _manager(request)
+    store = _store(request)
+    body = await request.json()
+    account_id = int(body["account_id"])
+    is_live = bool(body.get("is_live", False))
+
+    try:
+        await _ensure_accounts_added(manager, store)
+        await _ensure_conn(manager, is_live)
+        conn = manager.get_connection(is_live)
+        result = await conn.get_margin_call_list(account_id)
+        return web.json_response({
+            "margin_calls": [
+                {
+                    "marginCallType": getattr(m, "marginCallType", None),
+                    "marginLevelThreshold": getattr(m, "marginLevelThreshold", 0),
+                }
+                for m in getattr(result, "marginCall", [])
+            ]
+        })
+    except Exception as exc:
+        logger.exception("margin_calls failed")
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+async def api_deal_list(request: web.Request) -> web.Response:
+    manager = _manager(request)
+    store = _store(request)
+    body = await request.json()
+    account_id = int(body["account_id"])
+    position_id = int(body.get("position_id", 0))
+    is_live = bool(body.get("is_live", False))
+
+    try:
+        await _ensure_accounts_added(manager, store)
+        await _ensure_conn(manager, is_live)
+        conn = manager.get_connection(is_live)
+        result = await conn.get_deal_list_by_position_id(account_id, position_id)
+        return web.json_response({
+            "deals": [
+                {
+                    "dealId": getattr(d, "dealId", None),
+                    "symbolId": getattr(d, "symbolId", None),
+                    "volume": getattr(d, "volume", 0),
+                    "executionPrice": getattr(d, "executionPrice", 0),
+                }
+                for d in getattr(result, "deal", [])
+            ],
+            "hasMore": getattr(result, "hasMore", False),
+        })
+    except Exception as exc:
+        logger.exception("deal_list failed")
+        return web.json_response({"error": str(exc)}, status=500)
+
+
+async def api_order_list(request: web.Request) -> web.Response:
+    manager = _manager(request)
+    store = _store(request)
+    body = await request.json()
+    account_id = int(body["account_id"])
+    position_id = int(body.get("position_id", 0))
+    is_live = bool(body.get("is_live", False))
+
+    try:
+        await _ensure_accounts_added(manager, store)
+        await _ensure_conn(manager, is_live)
+        conn = manager.get_connection(is_live)
+        result = await conn.get_order_list_by_position_id(account_id, position_id)
+        return web.json_response({
+            "orders": [
+                {
+                    "orderId": getattr(o, "orderId", None),
+                    "symbolId": getattr(o, "symbolId", None),
+                    "orderType": getattr(o, "orderType", None),
+                    "orderStatus": getattr(o, "orderStatus", None),
+                }
+                for o in getattr(result, "order", [])
+            ],
+            "hasMore": getattr(result, "hasMore", False),
+        })
+    except Exception as exc:
+        logger.exception("order_list failed")
         return web.json_response({"error": str(exc)}, status=500)
 
 
@@ -421,9 +733,18 @@ async def _execute_trade(
                 stop_price=req.stop_price,
                 stop_loss=req.stop_loss,
                 take_profit=req.take_profit,
+                relative_stop_loss=req.relative_stop_loss,
+                relative_take_profit=req.relative_take_profit,
                 time_in_force=req.time_in_force,
                 label=req.label,
                 comment=req.comment,
+                expiration_timestamp=req.expiration_timestamp,
+                position_id=req.position_id,
+                slippage_in_points=req.slippage_in_points,
+                base_slippage_price=req.base_slippage_price,
+                guaranteed_stop_loss=req.guaranteed_stop_loss,
+                trailing_stop_loss=req.trailing_stop_loss,
+                stop_trigger_method=req.stop_trigger_method,
             )
             results.append({
                 "account_id": account_id,
@@ -479,7 +800,7 @@ async def _fetch_account_data(
 
         pnl_res = await session.protocol.get_unrealized_pnl(actual_id)
         total_pnl = sum(
-            getattr(item, "netUnrealizedPnL", getattr(item, "grossUnrealizedPnL", 0) / divisor)
+            (getattr(item, "netUnrealizedPnL", getattr(item, "grossUnrealizedPnL", 0)) or 0) / divisor
             for item in list(getattr(pnl_res, "positionUnrealizedPnL", []))
         )
 
@@ -572,8 +893,9 @@ def _order_type_name(code: int) -> str:
         1: "MARKET",
         2: "LIMIT",
         3: "STOP",
-        4: "STOP_LIMIT",
+        4: "STOP_LOSS_TAKE_PROFIT",
         5: "MARKET_RANGE",
+        6: "STOP_LIMIT",
     }.get(code, str(code))
 
 
@@ -631,4 +953,28 @@ def _fmt_deal(deal: Any, market_data: Any, divisor: float) -> dict[str, Any]:
     }
 
 
-__all__ = ["health", "metrics"]
+__all__ = [
+    "health",
+    "metrics",
+    "index",
+    "api_connect",
+    "callback",
+    "api_status",
+    "api_accounts_saved",
+    "api_account_remove",
+    "api_accounts",
+    "api_data",
+    "api_connect_all",
+    "api_trade",
+    "api_subscribe_spots",
+    "api_historical_bars",
+    "api_historical_ticks",
+    "api_cash_flow",
+    "api_symbol_categories",
+    "api_assets",
+    "api_expected_margin",
+    "api_unrealized_pnl",
+    "api_margin_calls",
+    "api_deal_list",
+    "api_order_list",
+]

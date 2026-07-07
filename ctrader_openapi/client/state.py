@@ -7,7 +7,7 @@ the untyped ``dict[str, Any]`` records that were previously scattered across
 
 State is updated in two ways:
 
-1. **Reconciliation** — a full snapshot from ``ProtoOAGetReconcileReq`` that
+1. **Reconciliation** — a full snapshot from ``ProtoOAReconcileReq`` that
    clears and rebuilds positions, orders, and exposure.
 2. **Execution events** — incremental updates from ``ProtoOAExecutionEvent``
    that mutate positions, orders, and exposure atomically.
@@ -69,7 +69,7 @@ class AccountStateManager:
         proto_res: Any,
         symbol_lookup: dict[int, SymbolInfo] | None = None,
     ) -> AccountState:
-        """Rebuild state from a ``ProtoOAGetReconcileRes`` response.
+        """Rebuild state from a ``ProtoOAReconcileRes`` response.
 
         Parameters
         ----------

@@ -177,6 +177,99 @@ class CTraderHub:
         conn = self._manager.get_connection(is_live)
         await conn.subscribe_depth(account_id, symbol_ids)
 
+    # ── Exploration / queries ────────────────────────────────────────────────
+
+    async def get_asset_list(self, account_id: int, is_live: bool = False):
+        conn = self._manager.get_connection(is_live)
+        return await conn.get_asset_list(account_id)
+
+    async def get_asset_class_list(self, account_id: int, is_live: bool = False):
+        conn = self._manager.get_connection(is_live)
+        return await conn.get_asset_class_list(account_id)
+
+    async def get_symbol_category_list(self, account_id: int, is_live: bool = False):
+        conn = self._manager.get_connection(is_live)
+        return await conn.get_symbol_category_list(account_id)
+
+    async def get_symbols_for_conversion(
+        self, account_id: int, symbol_id: int, is_live: bool = False
+    ):
+        conn = self._manager.get_connection(is_live)
+        return await conn.get_symbols_for_conversion(account_id, symbol_id)
+
+    async def get_cash_flow_history(
+        self, account_id: int, from_timestamp: int, to_timestamp: int, is_live: bool = False
+    ):
+        conn = self._manager.get_connection(is_live)
+        return await conn.get_cash_flow_history(account_id, from_timestamp, to_timestamp)
+
+    async def get_deal_list_by_position_id(
+        self, account_id: int, position_id: int, is_live: bool = False
+    ):
+        conn = self._manager.get_connection(is_live)
+        return await conn.get_deal_list_by_position_id(account_id, position_id)
+
+    async def get_order_list_by_position_id(
+        self, account_id: int, position_id: int, is_live: bool = False
+    ):
+        conn = self._manager.get_connection(is_live)
+        return await conn.get_order_list_by_position_id(account_id, position_id)
+
+    async def get_deal_offset_list(
+        self, account_id: int, deal_id: int, is_live: bool = False
+    ):
+        conn = self._manager.get_connection(is_live)
+        return await conn.get_deal_offset_list(account_id, deal_id)
+
+    async def get_margin_call_list(self, account_id: int, is_live: bool = False):
+        conn = self._manager.get_connection(is_live)
+        return await conn.get_margin_call_list(account_id)
+
+    async def update_margin_call(
+        self, account_id: int, margin_call, is_live: bool = False
+    ):
+        conn = self._manager.get_connection(is_live)
+        return await conn.update_margin_call(account_id, margin_call)
+
+    async def get_dynamic_leverage_by_id(
+        self, account_id: int, leverage_id: int, is_live: bool = False
+    ):
+        conn = self._manager.get_connection(is_live)
+        return await conn.get_dynamic_leverage_by_id(account_id, leverage_id)
+
+    async def get_ctid_profile_by_token(self, access_token: str):
+        """cTID profile is environment-agnostic; route via demo connection."""
+        return await self.demo.get_ctid_profile_by_token(access_token)
+
+    async def get_historical_bars(
+        self,
+        account_id: int,
+        symbol_id: int,
+        period: str,
+        from_timestamp: int = 0,
+        to_timestamp: int = 0,
+        count: int = 0,
+        is_live: bool = False,
+    ):
+        conn = self._manager.get_connection(is_live)
+        return await conn.market_data.get_historical_bars(
+            account_id, symbol_id, period, from_timestamp, to_timestamp, count
+        )
+
+    async def get_historical_ticks(
+        self,
+        account_id: int,
+        symbol_id: int,
+        from_timestamp: int,
+        to_timestamp: int,
+        quote_type: int = 1,
+        is_live: bool = False,
+    ):
+        conn = self._manager.get_connection(is_live)
+        return await conn.market_data.get_historical_ticks(
+            account_id, symbol_id, from_timestamp, to_timestamp, quote_type
+        )
+
     # ── Trading ──────────────────────────────────────────────────────────────
 
     async def send_order(
