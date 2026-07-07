@@ -291,6 +291,16 @@ class ExecutionManager:
             msg.comment = req.comment
         if req.expiration_timestamp is not None:
             msg.expirationTimestamp = req.expiration_timestamp
+        if req.position_id is not None:
+            msg.positionId = req.position_id
+        if req.slippage_in_points is not None:
+            msg.slippageInPoints = req.slippage_in_points
+        if req.base_slippage_price is not None:
+            msg.baseSlippagePrice = req.base_slippage_price
+        if req.guaranteed_stop_loss is not None:
+            msg.guaranteedStopLoss = req.guaranteed_stop_loss
+        if req.trailing_stop_loss is not None:
+            msg.trailingStopLoss = req.trailing_stop_loss
 
         return msg
 

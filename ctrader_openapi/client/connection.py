@@ -402,6 +402,7 @@ class MultiAccountConnection:
         from ctrader_openapi.client.messages import (  # noqa: PLC0415
             ProtoOAAccountDisconnectEvent,
             ProtoOAAccountsTokenInvalidatedEvent,
+            ProtoOAClientDisconnectEvent,
             ProtoOADepthEvent,
             ProtoOAExecutionEvent,
             ProtoOAMarginChangedEvent,
@@ -429,6 +430,10 @@ class MultiAccountConnection:
         self._protocol.subscribe(
             ProtoOAAccountsTokenInvalidatedEvent().payloadType,
             self._on_token_invalidated,
+        )
+        self._protocol.subscribe(
+            ProtoOAClientDisconnectEvent().payloadType,
+            self._on_client_disconnect,
         )
         # Market-data handlers are wired here because MarketDataManager is
         # created with auto_subscribe=False in this orchestrator.
@@ -640,14 +645,30 @@ class MultiAccountConnection:
 
     async def _on_token_invalidated(self, msg: Any) -> None:
         reason = getattr(msg, "reason", "")
+        account_ids = list(getattr(msg, "ctidTraderAccountIds", []))
         logger.warning(
-            "[%s] Token invalidated: %s", self.environment, reason
+            "[%s] Token invalidated for accounts %s: %s",
+            self.environment, account_ids, reason,
         )
-        await self._emit(
-            "TOKEN_INVALIDATED",
-            0,
-            {"reason": reason, "description": getattr(msg, "description", "")},
+        for account_id in account_ids:
+            await self._emit(
+                "TOKEN_INVALIDATED",
+                account_id,
+                {"reason": reason, "account_id": account_id},
+            )
+
+    async def _on_client_disconnect(self, msg: Any) -> None:
+        reason = getattr(msg, "reason", "")
+        logger.warning(
+            "[%s] Client disconnected by server: %s", self.environment, reason
         )
+        # Notify every known account that their session was terminated.
+        for account_id in list(self._accounts.keys()):
+            await self._emit(
+                "CLIENT_DISCONNECT",
+                account_id,
+                {"reason": reason},
+            )
 
 
 class MultiAccountSessionManager:

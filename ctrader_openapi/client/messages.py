@@ -28,6 +28,8 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAAccountsTokenInvalidatedEvent,
     ProtoOAAmendOrderReq,
     ProtoOAAmendPositionSLTPReq,
+    ProtoOAClientDisconnectEvent,
+    ProtoOATrailingSLChangedEvent,
     ProtoOAApplicationAuthReq,
     ProtoOAApplicationAuthRes,
     ProtoOACancelOrderReq,
@@ -92,6 +94,8 @@ _EVENT_CLASSES: list[type] = [
     ProtoOAMarginChangedEvent,
     ProtoOAAccountDisconnectEvent,
     ProtoOAAccountsTokenInvalidatedEvent,
+    ProtoOAClientDisconnectEvent,
+    ProtoOATrailingSLChangedEvent,
     ProtoHeartbeatEvent,
     ProtoOAErrorRes,
 ]
@@ -182,6 +186,8 @@ __all__ = [
     "ProtoOAMarginChangedEvent",
     "ProtoOAAccountDisconnectEvent",
     "ProtoOAAccountsTokenInvalidatedEvent",
+    "ProtoOAClientDisconnectEvent",
+    "ProtoOATrailingSLChangedEvent",
     "ProtoOAErrorRes",
     # Trader
     "ProtoOATraderReq",

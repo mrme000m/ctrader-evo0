@@ -136,6 +136,11 @@ class OrderRequest:
     label: str | None = None
     comment: str | None = None
     expiration_timestamp: int | None = None  # Unix ms
+    position_id: int | None = None           # For closing orders / position-linked orders
+    slippage_in_points: int | None = None    # For MARKET_RANGE / STOP_LIMIT
+    base_slippage_price: float | None = None  # For MARKET_RANGE orders
+    guaranteed_stop_loss: bool | None = None
+    trailing_stop_loss: bool | None = None
 
     def __post_init__(self) -> None:
         self.order_type = self.order_type.upper()
