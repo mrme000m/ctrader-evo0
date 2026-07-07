@@ -334,3 +334,80 @@ class RiskAlert:
     symbol_id: int | None = None
     details: dict[str, Any] = field(default_factory=dict)
     timestamp: float = field(default_factory=time.time)
+
+
+# ── Account / query result models ────────────────────────────────────────────
+
+
+@dataclass(slots=True)
+class CashFlowEntry:
+    """A single deposit/withdrawal from the cash-flow history."""
+
+    operation_type: str  # "DEPOSIT" | "WITHDRAWAL" | "BONUS" | ...
+    amount: float
+    balance_after: float
+    timestamp_ms: int
+    operation_id: int = 0
+
+
+@dataclass(slots=True)
+class DealEntry:
+    """A deal (filled trade) from a deal list query."""
+
+    deal_id: int
+    position_id: int
+    symbol_id: int
+    side: str
+    volume_lots: float
+    execution_price: float
+    timestamp_ms: int
+    commission: float = 0.0
+    swap: float = 0.0
+    profit: float = 0.0
+
+
+@dataclass(slots=True)
+class OrderEntry:
+    """A pending order from an order list query."""
+
+    order_id: int
+    symbol_id: int
+    side: str
+    order_type: str
+    volume_lots: float
+    limit_price: float | None = None
+    stop_price: float | None = None
+    stop_loss: float | None = None
+    take_profit: float | None = None
+    status: str = "ACCEPTED"
+
+
+@dataclass(slots=True)
+class MarginCallThreshold:
+    """A margin-call level threshold for an account."""
+
+    margin_call_type: str
+    margin_level_threshold: float
+    utc_last_update_timestamp: int = 0
+
+
+@dataclass(slots=True)
+class DynamicLeverageInfo:
+    """Dynamic leverage configuration for an account."""
+
+    leverage_id: int
+    title: str = ""
+    tiers: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class CtidProfile:
+    """cTID profile information."""
+
+    ctid_trader_account_id: int
+    first_name: str = ""
+    last_name: str = ""
+    email: str = ""
+    country: str = ""
+    preferred_language: str = ""
+    is_deleted: bool = False

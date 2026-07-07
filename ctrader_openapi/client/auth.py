@@ -40,6 +40,7 @@ class TokenManager:
     - Loading/saving tokens from a JSON file.
     - Refreshing access tokens before expiry.
     - Auto-refresh background task.
+    - Post-refresh callback for propagating new tokens to connection layers.
 
     Thread/event-loop safety: this class is intended to be used from a single
     asyncio event loop.  External writes to the token file while the process is
@@ -51,10 +52,12 @@ class TokenManager:
         client_id: str,
         client_secret: str,
         token_data: TokenData | None = None,
+        on_refresh: callable | None = None,
     ):
         self._client_id = client_id
         self._client_secret = client_secret
         self._token_data = token_data
+        self._on_refresh = on_refresh
         self._refresh_task: asyncio.Task[None] | None = None
 
     # ── Public accessors ───────────────────────────────────────────────────────
@@ -164,6 +167,16 @@ class TokenManager:
         )
         self._token_data = new_token
         logger.info("Token refreshed, expires in %ds", expires_in)
+
+        # Propagate the new token to every registered callback.
+        if self._on_refresh is not None:
+            try:
+                result = self._on_refresh(new_token)
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception:
+                logger.exception("on_refresh callback failed")
+
         return new_token
 
     def is_expired(self, buffer_seconds: float = 300) -> bool:

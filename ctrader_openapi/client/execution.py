@@ -12,15 +12,16 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from ctrader_openapi.client._protocol_helpers import _money_divisor
 from ctrader_openapi.client.market import MarketDataManager
 from ctrader_openapi.client.messages import (
     ProtoOAAmendOrderReq,
     ProtoOAAmendPositionSLTPReq,
     ProtoOACancelOrderReq,
-    ProtoOAClosePositionReq,
     ProtoOACashFlowHistoryListReq,
+    ProtoOAClosePositionReq,
     ProtoOADealListByPositionIdReq,
     ProtoOADealOffsetListReq,
     ProtoOAExpectedMarginReq,
@@ -39,8 +40,17 @@ from ctrader_openapi.common.constants import (
     PRICE_SCALE,
 )
 from ctrader_openapi.common.enums import OrderSide, OrderType, StopTriggerMethod, TimeInForce
-from ctrader_openapi.client._protocol_helpers import _money_divisor
-from ctrader_openapi.common.models import ExpectedMargin, OrderRequest, PositionUnrealizedPnL
+from ctrader_openapi.common.models import (
+    CashFlowEntry,
+    CtidProfile,
+    DealEntry,
+    DynamicLeverageInfo,
+    ExpectedMargin,
+    MarginCallThreshold,
+    OrderEntry,
+    OrderRequest,
+    PositionUnrealizedPnL,
+)
 from ctrader_openapi.common.utils import api_volume_to_lots, lots_to_api_volume
 
 if TYPE_CHECKING:
@@ -291,7 +301,7 @@ class ExecutionManager:
 
     async def get_cash_flow_history(
         self, account_id: int, from_timestamp: int, to_timestamp: int
-    ) -> Any:
+    ) -> list[CashFlowEntry]:
         """Fetch deposit/withdrawal history for a date range.
 
         Parameters
@@ -309,48 +319,120 @@ class ExecutionManager:
         msg.ctidTraderAccountId = account_id
         msg.fromTimestamp = from_timestamp
         msg.toTimestamp = to_timestamp
-        return await self._proto.send_wait(msg)
+        res = await self._proto.send_wait(msg)
+        divisor = _money_divisor(getattr(res, "moneyDigits", 0))
+        return [
+            CashFlowEntry(
+                operation_type=_cash_flow_type_name(getattr(e, "operationType", 0)),
+                amount=getattr(e, "amount", 0) / divisor,
+                balance_after=getattr(e, "balanceAfter", 0) / divisor,
+                timestamp_ms=getattr(e, "timestamp", 0),
+                operation_id=getattr(e, "operationId", 0),
+            )
+            for e in getattr(res, "depositWithdraw", [])
+        ]
 
     async def get_deal_list_by_position_id(
         self, account_id: int, position_id: int
-    ) -> Any:
+    ) -> list[DealEntry]:
         """Fetch all deals associated with a specific position."""
         await self._hist_limiter.acquire()
         msg = ProtoOADealListByPositionIdReq()
         msg.ctidTraderAccountId = account_id
         msg.positionId = position_id
-        return await self._proto.send_wait(msg)
+        res = await self._proto.send_wait(msg)
+        divisor = _money_divisor(getattr(res, "moneyDigits", 0))
+        return [
+            DealEntry(
+                deal_id=getattr(d, "dealId", 0),
+                position_id=getattr(d, "positionId", position_id),
+                symbol_id=getattr(d, "symbolId", 0),
+                side=_side_name(getattr(d, "tradeSide", 0)),
+                volume_lots=api_volume_to_lots(
+                    getattr(d, "volume", 0), self._lot_size(getattr(d, "symbolId", 0))
+                ),
+                execution_price=getattr(d, "executionPrice", 0.0),
+                timestamp_ms=getattr(d, "timestamp", 0),
+                commission=getattr(d, "commission", 0.0) / divisor,
+                swap=getattr(d, "swap", 0.0) / divisor,
+                profit=getattr(d, "profit", 0.0) / divisor,
+            )
+            for d in getattr(res, "deal", [])
+        ]
 
     async def get_order_list_by_position_id(
         self, account_id: int, position_id: int
-    ) -> Any:
+    ) -> list[OrderEntry]:
         """Fetch all orders associated with a specific position."""
         await self._non_hist_limiter.acquire()
         msg = ProtoOAOrderListByPositionIdReq()
         msg.ctidTraderAccountId = account_id
         msg.positionId = position_id
-        return await self._proto.send_wait(msg)
+        res = await self._proto.send_wait(msg)
+        return [
+            OrderEntry(
+                order_id=getattr(o, "orderId", 0),
+                symbol_id=getattr(o, "symbolId", 0),
+                side=_side_name(getattr(o, "tradeSide", 0)),
+                order_type=_order_type_name(getattr(o, "orderType", 0)),
+                volume_lots=api_volume_to_lots(
+                    getattr(o, "volume", 0), self._lot_size(getattr(o, "symbolId", 0))
+                ),
+                limit_price=getattr(o, "limitPrice", None) or None,
+                stop_price=getattr(o, "stopPrice", None) or None,
+                stop_loss=getattr(o, "stopLoss", None) or None,
+                take_profit=getattr(o, "takeProfit", None) or None,
+                status="ACCEPTED",
+            )
+            for o in getattr(res, "order", [])
+        ]
 
     async def get_deal_offset_list(
         self, account_id: int, deal_id: int
-    ) -> Any:
+    ) -> list[DealEntry]:
         """Fetch deals that offset (and are offset by) a specific deal."""
         await self._hist_limiter.acquire()
         msg = ProtoOADealOffsetListReq()
         msg.ctidTraderAccountId = account_id
         msg.dealId = deal_id
-        return await self._proto.send_wait(msg)
+        res = await self._proto.send_wait(msg)
+        divisor = _money_divisor(getattr(res, "moneyDigits", 0))
+        return [
+            DealEntry(
+                deal_id=getattr(d, "dealId", 0),
+                position_id=getattr(d, "positionId", 0),
+                symbol_id=getattr(d, "symbolId", 0),
+                side=_side_name(getattr(d, "tradeSide", 0)),
+                volume_lots=api_volume_to_lots(
+                    getattr(d, "volume", 0), self._lot_size(getattr(d, "symbolId", 0))
+                ),
+                execution_price=getattr(d, "executionPrice", 0.0),
+                timestamp_ms=getattr(d, "timestamp", 0),
+                commission=getattr(d, "commission", 0.0) / divisor,
+                swap=getattr(d, "swap", 0.0) / divisor,
+                profit=getattr(d, "profit", 0.0) / divisor,
+            )
+            for d in getattr(res, "deal", [])
+        ]
 
-    async def get_margin_call_list(self, account_id: int) -> Any:
+    async def get_margin_call_list(self, account_id: int) -> list[MarginCallThreshold]:
         """Fetch current margin-call thresholds for the account."""
         await self._non_hist_limiter.acquire()
         msg = ProtoOAMarginCallListReq()
         msg.ctidTraderAccountId = account_id
-        return await self._proto.send_wait(msg)
+        res = await self._proto.send_wait(msg)
+        return [
+            MarginCallThreshold(
+                margin_call_type=_margin_call_type_name(getattr(m, "marginCallType", 0)),
+                margin_level_threshold=getattr(m, "marginLevelThreshold", 0.0),
+                utc_last_update_timestamp=getattr(m, "utcLastUpdateTimestamp", 0),
+            )
+            for m in getattr(res, "marginCall", [])
+        ]
 
     async def update_margin_call(
         self, account_id: int, margin_call: Any
-    ) -> Any:
+    ) -> list[MarginCallThreshold]:
         """Update a margin-call threshold for the account.
 
         Parameters
@@ -364,21 +446,42 @@ class ExecutionManager:
         await self._non_hist_limiter.acquire()
         msg = ProtoOAMarginCallUpdateReq()
         msg.ctidTraderAccountId = account_id
-        # margin_call is a protobuf message; copy it field-by-field or assign directly.
         msg.marginCall.CopyFrom(margin_call)
-        return await self._proto.send_wait(msg)
+        res = await self._proto.send_wait(msg)
+        return [
+            MarginCallThreshold(
+                margin_call_type=_margin_call_type_name(getattr(m, "marginCallType", 0)),
+                margin_level_threshold=getattr(m, "marginLevelThreshold", 0.0),
+                utc_last_update_timestamp=getattr(m, "utcLastUpdateTimestamp", 0),
+            )
+            for m in getattr(res, "marginCall", [])
+        ]
 
     async def get_dynamic_leverage_by_id(
         self, account_id: int, leverage_id: int
-    ) -> Any:
+    ) -> DynamicLeverageInfo:
         """Fetch dynamic leverage configuration by its ID."""
         await self._non_hist_limiter.acquire()
         msg = ProtoOAGetDynamicLeverageByIDReq()
         msg.ctidTraderAccountId = account_id
         msg.leverageId = leverage_id
-        return await self._proto.send_wait(msg)
+        res = await self._proto.send_wait(msg)
+        dl = getattr(res, "dynamicLeverage", None)
+        if dl is None:
+            return DynamicLeverageInfo(leverage_id=leverage_id)
+        return DynamicLeverageInfo(
+            leverage_id=getattr(dl, "id", leverage_id),
+            title=getattr(dl, "title", ""),
+            tiers=[
+                {
+                    "volume": getattr(t, "volume", 0),
+                    "leverage": getattr(t, "leverage", 0.0),
+                }
+                for t in getattr(dl, "tier", [])
+            ],
+        )
 
-    async def get_ctid_profile_by_token(self, access_token: str) -> Any:
+    async def get_ctid_profile_by_token(self, access_token: str) -> CtidProfile | None:
         """Fetch cTID profile via protobuf over TCP (NOT Spotware REST).
 
         Uses ``ProtoOAGetCtidProfileByTokenReq`` on the established TCP
@@ -389,7 +492,19 @@ class ExecutionManager:
         await self._non_hist_limiter.acquire()
         msg = ProtoOAGetCtidProfileByTokenReq()
         msg.accessToken = access_token
-        return await self._proto.send_wait(msg)
+        res = await self._proto.send_wait(msg)
+        profile = getattr(res, "profile", None)
+        if profile is None:
+            return None
+        return CtidProfile(
+            ctid_trader_account_id=getattr(profile, "ctidTraderAccountId", 0),
+            first_name=getattr(profile, "firstName", ""),
+            last_name=getattr(profile, "lastName", ""),
+            email=getattr(profile, "email", ""),
+            country=getattr(profile, "country", ""),
+            preferred_language=getattr(profile, "preferredLanguage", ""),
+            is_deleted=getattr(profile, "isDeleted", False),
+        )
 
     # ── Order builders ─────────────────────────────────────────────────────────
 
@@ -457,3 +572,36 @@ class ExecutionManager:
 
     def record_close(self, order_id: int) -> None:
         self._active_orders.pop(order_id, None)
+
+
+# ── Module-level helpers for protobuf enum → string ───────────────────────────
+
+
+def _cash_flow_type_name(code: int) -> str:
+    """Map a ProtoOAChangeBalanceType integer to a readable string."""
+    mapping = {
+        1: "DEPOSIT",
+        2: "WITHDRAWAL",
+        3: "BONUS_DEPOSIT",
+        4: "BONUS_WITHDRAWAL",
+        5: "CREDIT_IN",
+        6: "CREDIT_OUT",
+        7: "REBATE",
+        8: "CORRECTION",
+    }
+    return mapping.get(code, f"UNKNOWN({code})")
+
+
+def _side_name(code: int) -> str:
+    mapping = {0: "BUY", 1: "SELL"}
+    return mapping.get(code, "UNKNOWN")
+
+
+def _order_type_name(code: int) -> str:
+    mapping = {1: "MARKET", 2: "LIMIT", 3: "STOP", 4: "STOP_LOSS_TAKE_PROFIT", 5: "MARKET_RANGE", 6: "STOP_LIMIT"}
+    return mapping.get(code, "UNKNOWN")
+
+
+def _margin_call_type_name(code: int) -> str:
+    mapping = {1: "MARGIN_CALL", 2: "STOP_OUT", 3: "WARNING"}
+    return mapping.get(code, f"UNKNOWN({code})")

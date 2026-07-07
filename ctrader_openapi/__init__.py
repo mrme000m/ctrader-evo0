@@ -58,13 +58,20 @@ from ctrader_openapi.common.models import (
     AccountSnapshot,
     AccountState,
     Bar,
+    CashFlowEntry,
+    CtidProfile,
+    DealEntry,
     DepthQuote,
+    DynamicLeverageInfo,
     ExecutionEvent,
+    MarginCallThreshold,
+    OrderEntry,
     OrderRequest,
     SpotTick,
     StreamEvent,
     SymbolInfo,
 )
+from ctrader_openapi.convenience.account import TradingAccount
 
 
 class CTraderHub:
@@ -352,13 +359,6 @@ class CTraderHub:
             account_id, position_id, stop_loss, take_profit
         )
 
-    async def get_expected_margin(
-        self, account_id: int, symbol_id: int, volume_lots: float, is_live: bool = False
-    ):
-        """Calculate expected margin for a potential order."""
-        conn = self._manager.get_connection(is_live)
-        return await conn.execution.get_expected_margin(account_id, symbol_id, volume_lots)
-
     # ── State / queries ──────────────────────────────────────────────────────
 
     def account_state(self, account_id: int) -> AccountState | None:
@@ -400,11 +400,32 @@ class CTraderHub:
         """Remove a previously subscribed handler."""
         self._manager.event_bus.unsubscribe(event_type, handler)
 
+    # ── Convenience ────────────────────────────────────────────────────────
+
+    def account(self, account_id: int, is_live: bool = False):
+        """Return a :class:`TradingAccount` convenience wrapper.
+
+        The returned object provides intuitive, human-readable methods
+        for every cTrader order type, automatic symbol-name resolution,
+        and advanced features like trailing SL, guaranteed SL, and OCO
+        brackets.
+
+        Example::
+
+            acct = hub.account(123)
+            await acct.market_buy("EURUSD", 0.1, sl=1.0500, tp=1.0600)
+            await acct.oco_bracket("EURUSD", entry=1.0500, stop=1.0450, limit=1.0600, lots=0.1)
+        """
+        from ctrader_openapi.convenience.account import TradingAccount
+
+        return TradingAccount(self, account_id, is_live)
+
 
 __all__ = [
     "CTraderHub",
     "CTRaderConfig",
     "CTraderSession",
+    "TradingAccount",
     "MultiAccountSessionManager",
     "MultiAccountConnection",
     "CTraderProtocolClient",
@@ -425,5 +446,11 @@ __all__ = [
     "OrderRequest",
     "AccountState",
     "AccountSnapshot",
+    "CashFlowEntry",
+    "DealEntry",
+    "OrderEntry",
+    "MarginCallThreshold",
+    "DynamicLeverageInfo",
+    "CtidProfile",
     "__version__",
 ]

@@ -89,10 +89,10 @@ def _token_expired() -> bool:
     """Check locally whether the stored token has expired."""
     tokens = _load_tokens()
     accounts = tokens.get("accounts", {})
-    default_id = 46659639
-    if str(default_id) not in accounts:
+    account_id, _ = _get_live_token()
+    if not account_id:
         return True
-    expires_at = accounts[str(default_id)].get("expires_at", 0)
+    expires_at = accounts.get(str(account_id), {}).get("expires_at", 0)
     return _time.time() >= expires_at
 
 
@@ -124,10 +124,10 @@ async def _check_token() -> bool:
         _token_cache_result = True
         return True
 
+    account_id, _ = _get_live_token()
     tokens = _load_tokens()
     accounts = tokens.get("accounts", {})
-    default_id = 46659639
-    record = accounts.get(str(default_id), {})
+    record = accounts.get(str(account_id), {})
     refresh_token = record.get("refresh_token", "")
 
     if not refresh_token:

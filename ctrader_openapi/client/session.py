@@ -27,7 +27,11 @@ from ctrader_openapi.client.connection_orchestrator import ConnectionOrchestrato
 from ctrader_openapi.client.events import AsyncEventBus
 from ctrader_openapi.client.execution import ExecutionManager
 from ctrader_openapi.client.market import Bar, MarketDataManager, SpotTick
-from ctrader_openapi.client.messages import ProtoOADepthEvent, ProtoOASpotEvent, ProtoOASymbolChangedEvent
+from ctrader_openapi.client.messages import (
+    ProtoOADepthEvent,
+    ProtoOASpotEvent,
+    ProtoOASymbolChangedEvent,
+)
 from ctrader_openapi.client.protocol import CTraderProtocolClient
 from ctrader_openapi.client.series import SeriesRegistry
 from ctrader_openapi.storage.tick_store import TickStore
@@ -76,6 +80,7 @@ class CTraderSession:
         self._token_manager = CTraderSession._build_token_manager(
             client_id, client_secret, access_token, refresh_token,
             expires_at, token_store_path,
+            on_refresh=self._on_token_refreshed,
         )
 
         self.tick_bus: asyncio.Queue[SpotTick] = asyncio.Queue(maxsize=10_000)
@@ -94,15 +99,18 @@ class CTraderSession:
         refresh_token: str,
         expires_at: float,
         token_store_path: str | None,
+        on_refresh: callable | None = None,
     ) -> TokenManager:
         if token_store_path:
             loaded = TokenManager.load(token_store_path, client_id, client_secret)
             if loaded.has_tokens:
+                loaded._on_refresh = on_refresh
                 return loaded
         tm = TokenManager(
             client_id,
             client_secret,
             TokenData(access_token, refresh_token, expires_at or 0),
+            on_refresh=on_refresh,
         )
         if token_store_path:
             tm.save(token_store_path)
@@ -177,6 +185,12 @@ class CTraderSession:
         await self._protocol.reconcile(self.account_id)
         await self._market_data.replay_subscriptions(self.account_id)
         logger.info("Reconnected and re-subscribed")
+
+    async def _on_token_refreshed(self, token_data: TokenData) -> None:
+        """Persist refreshed tokens to disk so they survive restarts."""
+        if self._token_store_path:
+            self._token_manager.save(self._token_store_path)
+        logger.info("Token refresh persisted for account %d", self.account_id)
 
     # ── Helpers ────────────────────────────────────────────────────────────────
 

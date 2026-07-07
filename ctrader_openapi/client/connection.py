@@ -404,8 +404,10 @@ class MultiAccountConnection:
                 account_id,
                 exc,
             )
-            record["_auth_status"] = "failed"
-            record["_auth_error"] = str(exc)
+            # Remove the account so that callers (e.g. the server's
+            # _ensure_accounts_added) will retry with a fresh token on
+            # the next request rather than believing it is already added.
+            self._accounts.pop(account_id, None)
             await self._emit(
                 "ACCOUNT_AUTH",
                 account_id,
