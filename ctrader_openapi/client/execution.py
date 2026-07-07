@@ -342,7 +342,12 @@ class ExecutionManager:
         msg.positionId = position_id
         msg.fromTimestamp = 0
         msg.toTimestamp = int(time.time() * 1000)
-        res = await self._proto.send_wait(msg)
+        try:
+            res = await self._proto.send_wait(msg)
+        except CTraderProtocolError as exc:
+            if "POSITION_NOT_FOUND" in (exc.error_code or ""):
+                return []
+            raise
         divisor = _money_divisor(getattr(res, "moneyDigits", 0))
         return [
             DealEntry(
