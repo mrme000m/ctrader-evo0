@@ -113,27 +113,32 @@ class TokenManager:
     async def refresh(self) -> TokenData:
         """Refresh the access token using the stored refresh token.
 
-        The cTrader token endpoint invalidates the previous token pair on a
-        successful refresh, so callers should persist the new tokens
-        immediately and propagate them to every account record sharing the
-        original token.
+        Per the cTrader docs the refresh is a **POST** request with query
+        parameters (not form-encoded body).  The previous token pair is
+        invalidated server-side on success, so callers should persist the
+        new tokens immediately and propagate them to every account record
+        sharing the original token.
         """
         if self._token_data is None:
             raise RuntimeError("No refresh token available")
 
-        form = aiohttp.FormData()
-        form.add_field("client_id", self._client_id)
-        form.add_field("client_secret", self._client_secret)
-        form.add_field("grant_type", "refresh_token")
-        form.add_field("refresh_token", self._token_data.refresh_token)
+        params = {
+            "grant_type": "refresh_token",
+            "refresh_token": self._token_data.refresh_token,
+            "client_id": self._client_id,
+            "client_secret": self._client_secret,
+        }
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(TOKEN_URL, data=form) as resp:
-                body: dict[str, Any] = await resp.json()
-                if resp.status >= 400:
-                    raise RuntimeError(
-                        f"Token refresh failed: HTTP {resp.status} body={body}"
-                    )
+        async with aiohttp.ClientSession() as session, session.post(
+            TOKEN_URL,
+            params=params,
+            headers={"Accept": "application/json", "Content-Type": "application/json"},
+        ) as resp:
+            body: dict[str, Any] = await resp.json()
+            if resp.status >= 400:
+                raise RuntimeError(
+                    f"Token refresh failed: HTTP {resp.status} body={body}"
+                )
 
         access_token = body.get("accessToken") or body.get("access_token")
         if not access_token:

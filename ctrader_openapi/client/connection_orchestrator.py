@@ -119,9 +119,14 @@ class ConnectionOrchestrator:
     # ── Transport callbacks ──────────────────────────────────────────────────
 
     async def _on_reconnect(self) -> None:
-        """Called by the transport after a successful reconnect."""
+        """Called by the transport after a successful reconnect.
+
+        The transport has already re-established the underlying connection;
+        we only need to restart the protocol layer (heartbeat loop, etc.)
+        and then invoke the application-level callback which replays auth
+        and subscriptions.
+        """
         async with self._lock:
-            await self._transport.connect()
             await self._protocol.start()
             logger.info(
                 "[%s] Transport reconnected, protocol restarted",
