@@ -67,3 +67,36 @@ def api_volume_to_lots(volume_raw: int, lot_size: int) -> float:
     if not lot_size:
         return 0.0
     return round(volume_raw / (lot_size * VOLUME_SCALE), 6)
+
+
+def calculate_position_size(
+    account_equity: float,
+    risk_pct: float,
+    stop_loss_pips: float,
+    pip_value: float = 10.0,
+    min_lots: float = 0.01,
+    max_lots: float = 100.0,
+    lot_step: float = 0.01,
+) -> float:
+    """Calculate position size in lots based on risk percentage.
+
+    Standard formula: lots = (equity * risk_pct) / (stop_loss_pips * pip_value)
+
+    Args:
+        account_equity: Current account equity in deposit currency.
+        risk_pct: Risk as decimal, e.g. ``0.01`` for 1%.
+        stop_loss_pips: Stop-loss distance in pips (e.g. 20 for 20 pips).
+        pip_value: Value of one pip per standard lot (default 10 for USD pairs).
+        min_lots: Minimum lot size to return.
+        max_lots: Maximum lot size to cap at.
+        lot_step: Step size for rounding (e.g. 0.01).
+
+    Returns:
+        Lot size rounded to ``lot_step`` and clamped to ``[min_lots, max_lots]``.
+    """
+    if stop_loss_pips <= 0:
+        return min_lots
+    risk_amount = account_equity * risk_pct
+    lots = risk_amount / (stop_loss_pips * pip_value)
+    lots = max(min_lots, min(max_lots, lots))
+    return round(lots / lot_step) * lot_step

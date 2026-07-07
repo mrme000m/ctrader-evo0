@@ -12,7 +12,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from ctrader_openapi.client.market import MarketDataManager
 from ctrader_openapi.client.messages import (
@@ -42,6 +42,9 @@ from ctrader_openapi.common.enums import OrderSide, OrderType, StopTriggerMethod
 from ctrader_openapi.client._protocol_helpers import _money_divisor
 from ctrader_openapi.common.models import ExpectedMargin, OrderRequest, PositionUnrealizedPnL
 from ctrader_openapi.common.utils import api_volume_to_lots, lots_to_api_volume
+
+if TYPE_CHECKING:
+    from ctrader_openapi.client.risk import RiskManager
 
 logger = logging.getLogger(__name__)
 
@@ -84,9 +87,11 @@ class ExecutionManager:
         self,
         protocol: CTraderProtocolClient,
         market_data: MarketDataManager | None = None,
+        risk_manager: RiskManager | None = None,
     ):
         self._proto = protocol
         self._market_data = market_data
+        self._risk_manager = risk_manager
         self._order_limiter = TokenBucket(rate=ORDER_REQUESTS_PER_SECOND, capacity=10.0)
         self._non_hist_limiter = TokenBucket(rate=40.0, capacity=50.0)
         self._hist_limiter = TokenBucket(rate=4.0, capacity=5.0)
@@ -105,10 +110,13 @@ class ExecutionManager:
         """Submit a new order and return the raw protobuf response.
 
         Rate limiting is enforced via an internal token bucket.
+        Pre-trade risk checks are run if a :class:`RiskManager` was configured.
         """
+        if self._risk_manager is not None:
+            self._risk_manager.check(req)
         await self._order_limiter.acquire()
         msg = self._build_new_order(req)
-        fut = await self._proto.send(msg, client_msg_id=req.client_order_id)
+        result = await self._proto.send_wait(msg, client_msg_id=req.client_order_id)
         logger.info(
             "Order submitted: %s %s %.2f lots symbol=%d account=%d",
             req.trade_side,
@@ -117,7 +125,7 @@ class ExecutionManager:
             req.symbol_id,
             req.account_id,
         )
-        return await fut
+        return result
 
     async def cancel(self, account_id: int, order_id: int) -> Any:
         """Cancel a pending order."""

@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
+
+
+class OHLCVSeriesError(Exception):
+    """Raised when numpy is required but not installed."""
 
 
 @dataclass
@@ -13,11 +20,18 @@ class OHLCVSeries:
 
     Appending is O(1); slice reads are O(n).  The buffer is intended for
     real-time indicator computation on live bar streams.
+
+    Requires ``numpy``.  Install with ``pip install ctrader-openapi[indicators]``.
     """
 
     capacity: int = 500
 
     def __post_init__(self) -> None:
+        if np is None:
+            raise OHLCVSeriesError(
+                "numpy is required for OHLCVSeries. "
+                "Install with: pip install ctrader-openapi[indicators]"
+            )
         self.open = np.full(self.capacity, np.nan)
         self.high = np.full(self.capacity, np.nan)
         self.low = np.full(self.capacity, np.nan)

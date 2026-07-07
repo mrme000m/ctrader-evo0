@@ -47,8 +47,8 @@ async def health(request: web.Request) -> web.Response:
                 },
             },
             "risk": {
-                "demo_halted": getattr(getattr(demo, "risk", None), "is_halted", False),
-                "live_halted": getattr(getattr(live, "risk", None), "is_halted", False),
+                "demo_halted": getattr(demo.risk_manager, "is_halted", False),
+                "live_halted": getattr(live.risk_manager, "is_halted", False),
             },
         }
     )
@@ -64,6 +64,7 @@ async def metrics(request: web.Request) -> web.Response:
     live_states = live.account_state.all_states
     uptime = time.time() - _START_TIME
 
+    cm = getattr(demo, "metrics", None)
     lines: list[str] = [
         "# HELP ctrader_uptime_seconds Server uptime",
         "# TYPE ctrader_uptime_seconds gauge",
@@ -93,6 +94,56 @@ async def metrics(request: web.Request) -> web.Response:
         f'ctrader_pending_orders{{env="live"}} '
         f'{sum(s.order_count for s in live_states.values())}',
     ]
+
+    if cm is not None:
+        summary = cm.summary()
+        ctr = summary.get("counters", {})
+        lines.extend([
+            "",
+            "# HELP ctrader_requests_total Total requests sent",
+            "# TYPE ctrader_requests_total counter",
+            f"ctrader_requests_total {ctr.get('requests_total', 0)}",
+            "",
+            "# HELP ctrader_request_errors_total Total request errors",
+            "# TYPE ctrader_request_errors_total counter",
+            f"ctrader_request_errors_total {ctr.get('request_errors_total', 0)}",
+            "",
+            "# HELP ctrader_reconnects_total Total reconnects",
+            "# TYPE ctrader_reconnects_total counter",
+            f"ctrader_reconnects_total {ctr.get('reconnects_total', 0)}",
+            "",
+            "# HELP ctrader_messages_received_total Total messages received",
+            "# TYPE ctrader_messages_received_total counter",
+            f"ctrader_messages_received_total {ctr.get('messages_received_total', 0)}",
+            "",
+            "# HELP ctrader_messages_sent_total Total messages sent",
+            "# TYPE ctrader_messages_sent_total counter",
+            f"ctrader_messages_sent_total {ctr.get('messages_sent_total', 0)}",
+            "",
+            "# HELP ctrader_orders_submitted_total Total orders submitted",
+            "# TYPE ctrader_orders_submitted_total counter",
+            f"ctrader_orders_submitted_total {ctr.get('orders_submitted_total', 0)}",
+            "",
+            "# HELP ctrader_order_errors_total Total order errors",
+            "# TYPE ctrader_order_errors_total counter",
+            f"ctrader_order_errors_total {ctr.get('order_errors_total', 0)}",
+            "",
+            "# HELP ctrader_ticks_received_total Total ticks received",
+            "# TYPE ctrader_ticks_received_total counter",
+            f"ctrader_ticks_received_total {ctr.get('ticks_received_total', 0)}",
+            "",
+            "# HELP ctrader_bars_received_total Total bars received",
+            "# TYPE ctrader_bars_received_total counter",
+            f"ctrader_bars_received_total {ctr.get('bars_received_total', 0)}",
+            "",
+            "# HELP ctrader_execution_events_total Total execution events",
+            "# TYPE ctrader_execution_events_total counter",
+            f"ctrader_execution_events_total {ctr.get('execution_events_total', 0)}",
+            "",
+            "# HELP ctrader_dead_lettered_total Total dead-lettered events",
+            "# TYPE ctrader_dead_lettered_total counter",
+            f"ctrader_dead_lettered_total {ctr.get('dead_lettered_total', 0)}",
+        ])
 
     return web.Response(
         text="\n".join(lines) + "\n",

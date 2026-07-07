@@ -51,6 +51,9 @@ dev = [
     "mypy>=1.0",
     "ruff>=0.1",
 ]
+indicators = [
+    "numpy>=1.21",
+]
 
 [project.scripts]
 ctrader-server = "ctrader_openapi.server.cli:main"

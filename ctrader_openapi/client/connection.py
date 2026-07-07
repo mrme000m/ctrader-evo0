@@ -39,17 +39,22 @@ from ctrader_openapi.client.connection_orchestrator import ConnectionOrchestrato
 from ctrader_openapi.client.events import AsyncEventBus
 from ctrader_openapi.client.execution import ExecutionManager
 from ctrader_openapi.client.market import MarketDataManager
+from ctrader_openapi.client.metrics import ClientMetrics
 from ctrader_openapi.client.protocol import CTraderProtocolClient
-from ctrader_openapi.client.risk import RiskConfig
+from ctrader_openapi.client.risk import RiskConfig, RiskManager
 from ctrader_openapi.client.state import AccountStateManager
 from ctrader_openapi.common.constants import VOLUME_SCALE
 from ctrader_openapi.common.enums import ExecutionType
 from ctrader_openapi.common.models import (
+    AssetClass,
+    AssetInfo,
     Bar,
+    ConversionSymbol,
     DepthQuote,
     ExecutionEvent,
     SpotTick,
     StreamEvent,
+    SymbolCategory,
     SymbolInfo,
 )
 from ctrader_openapi.common.utils import api_volume_to_lots
@@ -80,6 +85,8 @@ class MultiAccountConnection:
         self._accounts: dict[int, dict[str, Any]] = {}
         self._account_state = AccountStateManager()
         self._risk_config = risk_config or RiskConfig()
+        self._risk_manager = RiskManager(self._risk_config)
+        self._metrics = ClientMetrics()
         self._symbol_cache: dict[int, dict[int, SymbolInfo]] = defaultdict(dict)
         self._spot_subscriptions: dict[int, set[int]] = defaultdict(set)
 
@@ -95,7 +102,7 @@ class MultiAccountConnection:
         self._protocol = self._orchestrator.protocol
         self._market_data = self._orchestrator.market_data
         self._execution = ExecutionManager(
-            self._protocol, self._market_data
+            self._protocol, self._market_data, risk_manager=self._risk_manager
         )
 
         # Wire market data events into our event bus.
@@ -136,6 +143,14 @@ class MultiAccountConnection:
     def risk_config(self) -> RiskConfig:
         return self._risk_config
 
+    @property
+    def risk_manager(self) -> RiskManager:
+        return self._risk_manager
+
+    @property
+    def metrics(self) -> ClientMetrics:
+        return self._metrics
+
     # ── Lifecycle ──────────────────────────────────────────────────────────────
 
     async def connect(self) -> None:
@@ -172,6 +187,39 @@ class MultiAccountConnection:
             return await self._authorize_account(account_id)
         return False
 
+    async def remove_account(self, account_id: int) -> None:
+        """Remove an account and clean up its subscriptions."""
+        self._accounts.pop(account_id, None)
+        self._spot_subscriptions.pop(account_id, None)
+        self._symbol_cache.pop(account_id, None)
+        self._account_state.remove(account_id)
+        if self.is_connected:
+            try:
+                await self._protocol.logout_account(account_id)
+            except Exception as exc:
+                logger.debug("Logout for account %d failed: %s", account_id, exc)
+
+    async def sync_refreshed_token(
+        self, account_id: int, new_access_token: str
+    ) -> None:
+        """Update the in-memory access token for an account after a refresh.
+
+        Without this, a token refresh updates the on-disk store but the
+        in-flight ``_accounts`` dict still holds the stale token.  On the
+        next reconnect the stale token is replayed and auth fails silently.
+        """
+        record = self._accounts.get(account_id)
+        if not record:
+            logger.warning(
+                "[%s] sync_refreshed_token: account %d not registered",
+                self.environment, account_id,
+            )
+            return
+        record["access_token"] = new_access_token
+        logger.info(
+            "[%s] Token synced for account %d", self.environment, account_id
+        )
+
     # ── Subscriptions ──────────────────────────────────────────────────────────
 
     async def subscribe_spots(
@@ -198,18 +246,18 @@ class MultiAccountConnection:
     ) -> None:
         await self._market_data.subscribe_depth(account_id, symbol_ids)
 
-    async def get_asset_list(self, account_id: int) -> Any:
+    async def get_asset_list(self, account_id: int) -> list[AssetInfo]:
         return await self._market_data.get_asset_list(account_id)
 
-    async def get_asset_class_list(self, account_id: int) -> Any:
+    async def get_asset_class_list(self, account_id: int) -> list[AssetClass]:
         return await self._market_data.get_asset_class_list(account_id)
 
-    async def get_symbol_category_list(self, account_id: int) -> Any:
+    async def get_symbol_category_list(self, account_id: int) -> list[SymbolCategory]:
         return await self._market_data.get_symbol_category_list(account_id)
 
     async def get_symbols_for_conversion(
         self, account_id: int, first_asset_id: int, last_asset_id: int
-    ) -> Any:
+    ) -> list[ConversionSymbol]:
         return await self._market_data.get_symbols_for_conversion(
             account_id, first_asset_id, last_asset_id
         )

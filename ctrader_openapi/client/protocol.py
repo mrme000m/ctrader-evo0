@@ -125,13 +125,25 @@ class CTraderProtocolClient:
         self,
         message: Any,
         client_msg_id: str | None = None,
+        _deprecated: bool = False,
     ) -> asyncio.Future[Any]:
         """Send a protobuf request and return a future for its response.
+
+        .. deprecated::
+            Prefer :meth:`send_wait` which includes an automatic timeout.
+            Bare :meth:`send` returns a Future that blocks forever if the
+            server never responds with a matching ``clientMsgId``.
 
         The caller must ``await`` the returned future to obtain the response.
         If no matching response arrives within the application's chosen
         timeout, the future will block forever unless cancelled externally.
         """
+        if not _deprecated:
+            logger.warning(
+                "CTraderProtocolClient.send() is deprecated: "
+                "use send_wait() for built-in timeout protection. "
+                "Call send(..., _deprecated=True) to suppress this warning."
+            )
         if client_msg_id is None:
             self._msg_counter += 1
             client_msg_id = str(self._msg_counter)
@@ -233,7 +245,7 @@ class CTraderProtocolClient:
         Raises ``asyncio.TimeoutError`` if no response arrives in time, or
         ``CTraderProtocolError`` if the server replies with ``ProtoOAErrorRes``.
         """
-        fut = await self.send(message, client_msg_id)
+        fut = await self.send(message, client_msg_id, _deprecated=True)
         return await asyncio.wait_for(fut, timeout=timeout)
 
     async def authenticate_app(self, timeout: float = REQUEST_TIMEOUT_SECONDS) -> Any:

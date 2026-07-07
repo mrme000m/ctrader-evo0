@@ -116,6 +116,11 @@ class CTraderHub:
         return self._manager.event_bus
 
     @property
+    def connected(self) -> bool:
+        """True if either demo or live connection is active."""
+        return self._manager.demo.is_connected or self._manager.live.is_connected
+
+    @property
     def demo(self) -> MultiAccountConnection:
         return self._manager.demo
 
@@ -143,6 +148,11 @@ class CTraderHub:
     async def add_accounts(self, accounts: list[dict]) -> dict[int, bool]:
         """Bulk-add accounts grouped by environment."""
         return await self._manager.add_accounts(accounts)
+
+    async def remove_account(self, account_id: int, is_live: bool = False) -> None:
+        """Remove an account and clean up its subscriptions."""
+        conn = self._manager.get_connection(is_live)
+        await conn.remove_account(account_id)
 
     # ── Connection lifecycle ─────────────────────────────────────────────────
 

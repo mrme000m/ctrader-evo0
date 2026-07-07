@@ -2,7 +2,9 @@
 
 For applications that only need one account, :class:`CTraderSession` wires
 transport, protocol, token refresh, market data, and execution together in a
-single high-level object.
+single high-level object.  Internally it delegates transport / protocol /
+market-data lifecycle to :class:`~ctrader_openapi.client.connection_orchestrator.ConnectionOrchestrator`,
+sharing the same infrastructure as the multi-account layer.
 
 Auth flow (all over TCP to ``ctraderapi.com:5035``):
 
@@ -21,12 +23,13 @@ import logging
 from typing import Any
 
 from ctrader_openapi.client.auth import TokenData, TokenManager
+from ctrader_openapi.client.connection_orchestrator import ConnectionOrchestrator
 from ctrader_openapi.client.events import AsyncEventBus
 from ctrader_openapi.client.execution import ExecutionManager
 from ctrader_openapi.client.market import Bar, MarketDataManager, SpotTick
+from ctrader_openapi.client.messages import ProtoOADepthEvent, ProtoOASpotEvent, ProtoOASymbolChangedEvent
 from ctrader_openapi.client.protocol import CTraderProtocolClient
 from ctrader_openapi.client.series import SeriesRegistry
-from ctrader_openapi.client.transport import make_transport
 from ctrader_openapi.storage.tick_store import TickStore
 
 logger = logging.getLogger(__name__)
@@ -53,52 +56,63 @@ class CTraderSession:
         self.account_id = account_id
         self._token_store_path = token_store_path
 
-        # Token manager
-        if token_store_path:
-            loaded = TokenManager.load(token_store_path, client_id, client_secret)
-            self._token_manager = loaded if loaded.has_tokens else TokenManager(
-                client_id,
-                client_secret,
-                TokenData(access_token, refresh_token, expires_at or 0),
-            )
-            if not loaded.has_tokens:
-                self._token_manager.save(token_store_path)
-        else:
-            self._token_manager = TokenManager(
-                client_id,
-                client_secret,
-                TokenData(access_token, refresh_token, expires_at or 0),
-            )
+        self._orchestrator = ConnectionOrchestrator(
+            client_id,
+            client_secret,
+            use_live,
+            transport_type,
+            on_reconnect=self._on_reconnect,
+            tick_store=tick_store,
+        )
+        self._protocol = self._orchestrator.protocol
+        self._market_data = self._orchestrator.market_data
 
-        # Buses
+        self._register_handlers()
+
+        self._market_data._emit = self._emit_market_event
+
+        self._execution = ExecutionManager(self._protocol, self._market_data)
+
+        self._token_manager = CTraderSession._build_token_manager(
+            client_id, client_secret, access_token, refresh_token,
+            expires_at, token_store_path,
+        )
+
         self.tick_bus: asyncio.Queue[SpotTick] = asyncio.Queue(maxsize=10_000)
         self.bar_bus: asyncio.Queue[Bar] = asyncio.Queue(maxsize=5_000)
         self.depth_bus: asyncio.Queue[Any] = asyncio.Queue(maxsize=5_000)
         self.series_registry = SeriesRegistry()
         self.event_bus = AsyncEventBus()
 
-        # Transport + protocol
-        self._transport = make_transport(
-            transport_type, use_live, self._on_frame, self.on_reconnect
-        )
-        self._protocol = CTraderProtocolClient(
-            self._transport, client_id, client_secret
-        )
-
-        # Market data
-        self._market_data = MarketDataManager(self._protocol, tick_store=tick_store)
-        self._market_data._emit = self._emit_market_event
-
-        # Execution (rate-limited internally; risk checks moved to framework level)
-        self._execution = ExecutionManager(self._protocol, self._market_data)
-
         self._tasks: list[asyncio.Task[None]] = []
+
+    @staticmethod
+    def _build_token_manager(
+        client_id: str,
+        client_secret: str,
+        access_token: str,
+        refresh_token: str,
+        expires_at: float,
+        token_store_path: str | None,
+    ) -> TokenManager:
+        if token_store_path:
+            loaded = TokenManager.load(token_store_path, client_id, client_secret)
+            if loaded.has_tokens:
+                return loaded
+        tm = TokenManager(
+            client_id,
+            client_secret,
+            TokenData(access_token, refresh_token, expires_at or 0),
+        )
+        if token_store_path:
+            tm.save(token_store_path)
+        return tm
 
     # ── Properties ─────────────────────────────────────────────────────────────
 
     @property
-    def transport(self) -> Any:
-        return self._transport
+    def is_connected(self) -> bool:
+        return self._orchestrator.is_connected
 
     @property
     def protocol(self) -> CTraderProtocolClient:
@@ -119,8 +133,7 @@ class CTraderSession:
     # ── Lifecycle ──────────────────────────────────────────────────────────────
 
     async def start(self) -> None:
-        await self._transport.connect()
-        await self._protocol.start()
+        await self._orchestrator.connect()
         await self._protocol.authenticate_app()
 
         if self._token_manager.is_expired(buffer_seconds=300):
@@ -137,7 +150,6 @@ class CTraderSession:
         await self._protocol.reconcile(self.account_id)
         await self._market_data.load_symbols(self.account_id)
 
-        # Start bus pumps
         self._tasks.append(asyncio.create_task(self._pump_bus(self.tick_bus)))
         self._tasks.append(asyncio.create_task(self._pump_bus(self.bar_bus)))
         self._tasks.append(asyncio.create_task(self._pump_bus(self.depth_bus)))
@@ -151,14 +163,13 @@ class CTraderSession:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
-        await self._protocol.stop()
-        await self._transport.close()
+        await self._orchestrator.disconnect()
         logger.info("Session stopped")
 
     async def close(self) -> None:
         await self.stop()
 
-    async def on_reconnect(self) -> None:
+    async def _on_reconnect(self) -> None:
         await self._protocol.authenticate_app()
         await self._protocol.authorize_account(
             self.account_id, self._token_manager.access_token
@@ -169,8 +180,16 @@ class CTraderSession:
 
     # ── Helpers ────────────────────────────────────────────────────────────────
 
-    async def _on_frame(self, raw: bytes) -> None:
-        await self._protocol.on_frame(raw)
+    def _register_handlers(self) -> None:
+        self._protocol.subscribe(
+            ProtoOASpotEvent().payloadType, self._market_data._on_spot_event
+        )
+        self._protocol.subscribe(
+            ProtoOADepthEvent().payloadType, self._market_data._on_depth_event
+        )
+        self._protocol.subscribe(
+            ProtoOASymbolChangedEvent().payloadType, self._market_data._on_symbol_changed
+        )
 
     async def _emit_market_event(self, event: Any) -> None:
         if isinstance(event, SpotTick):

@@ -481,8 +481,8 @@ async def api_symbol_categories(request: web.Request) -> web.Response:
         result = await conn.get_symbol_category_list(account_id)
         return web.json_response({
             "categories": [
-                {"id": getattr(c, "id", None), "name": getattr(c, "name", None)}
-                for c in getattr(result, "symbolCategory", [])
+                {"id": c.id, "name": c.name}
+                for c in result
             ]
         })
     except Exception as exc:
@@ -505,11 +505,11 @@ async def api_assets(request: web.Request) -> web.Response:
         return web.json_response({
             "assets": [
                 {
-                    "assetId": getattr(a, "assetId", None),
-                    "name": getattr(a, "name", None),
-                    "displayName": getattr(a, "displayName", None),
+                    "assetId": a.asset_id,
+                    "name": a.name,
+                    "displayName": a.display_name,
                 }
-                for a in getattr(result, "asset", [])
+                for a in result
             ]
         })
     except Exception as exc:
@@ -536,10 +536,11 @@ async def api_expected_margin(request: web.Request) -> web.Response:
         return web.json_response({
             "margin": [
                 {
-                    "symbolId": getattr(m, "symbolId", None),
-                    "margin": getattr(m, "margin", 0),
+                    "volume": m.volume,
+                    "buyMargin": m.buy_margin,
+                    "sellMargin": m.sell_margin,
                 }
-                for m in getattr(result, "margin", [])
+                for m in result
             ]
         })
     except Exception as exc:
@@ -562,11 +563,11 @@ async def api_unrealized_pnl(request: web.Request) -> web.Response:
         return web.json_response({
             "positionUnrealizedPnL": [
                 {
-                    "positionId": getattr(p, "positionId", None),
-                    "netUnrealizedPnL": getattr(p, "netUnrealizedPnL", 0),
-                    "grossUnrealizedPnL": getattr(p, "grossUnrealizedPnL", 0),
+                    "positionId": p.position_id,
+                    "netUnrealizedPnL": p.net_pnl,
+                    "grossUnrealizedPnL": p.gross_pnl,
                 }
-                for p in getattr(result, "positionUnrealizedPnL", [])
+                for p in result
             ]
         })
     except Exception as exc:

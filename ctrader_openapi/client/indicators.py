@@ -3,6 +3,8 @@
 Indicators operate on :class:`~ctrader_openapi.client.series.OHLCVSeries`.
 Conditions can be combined with ``&``, ``|`` and ``~`` to build complex rules
 that are evaluated every time new market data arrives.
+
+Requires ``numpy``.  Install with ``pip install ctrader-openapi[indicators]``.
 """
 
 from __future__ import annotations
@@ -10,7 +12,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 from ctrader_openapi.client.series import OHLCVSeries
 

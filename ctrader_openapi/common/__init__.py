@@ -41,7 +41,10 @@ from .enums import (
 from .models import (
     AccountSnapshot,
     AccountState,
+    AssetClass,
+    AssetInfo,
     Bar,
+    ConversionSymbol,
     DepthQuote,
     ExecutionEvent,
     ExpectedMargin,
@@ -49,13 +52,16 @@ from .models import (
     Order,
     OrderRequest,
     PositionUnrealizedPnL,
+    RiskAlert,
     SpotTick,
     StreamEvent,
+    SymbolCategory,
     SymbolInfo,
     TokenData,
 )
 from .utils import (
     api_volume_to_lots,
+    calculate_position_size,
     lots_to_api_volume,
     price_from_relative,
     price_to_relative,
@@ -113,6 +119,11 @@ __all__ = [
     "ExpectedMargin",
     "PositionUnrealizedPnL",
     "StreamEvent",
+    "AssetInfo",
+    "AssetClass",
+    "SymbolCategory",
+    "ConversionSymbol",
+    "RiskAlert",
     # utils
     "price_from_relative",
     "price_to_relative",
@@ -121,4 +132,5 @@ __all__ = [
     "volume_to_api",
     "lots_to_api_volume",
     "api_volume_to_lots",
+    "calculate_position_size",
 ]

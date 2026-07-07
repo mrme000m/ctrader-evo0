@@ -285,6 +285,40 @@ class StreamEvent:
     timestamp: float = 0.0
 
 
+@dataclass(slots=True, frozen=True)
+class AssetInfo:
+    """A single asset from the cTrader asset list."""
+
+    asset_id: int
+    name: str = ""
+    display_name: str = ""
+
+
+@dataclass(slots=True, frozen=True)
+class AssetClass:
+    """A single asset class entry."""
+
+    id: int
+    name: str = ""
+
+
+@dataclass(slots=True, frozen=True)
+class SymbolCategory:
+    """A single symbol category entry."""
+
+    id: int
+    name: str = ""
+    is_default: bool = False
+
+
+@dataclass(slots=True, frozen=True)
+class ConversionSymbol:
+    """A symbol available for currency conversion between two assets."""
+
+    symbol_id: int
+    symbol_name: str = ""
+
+
 @dataclass(slots=True)
 class RiskAlert:
     """Event emitted when a strategy or risk rule blocks an action.

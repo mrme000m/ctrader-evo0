@@ -33,7 +33,16 @@ from ctrader_openapi.client.messages import (
 )
 from ctrader_openapi.client.protocol import CTraderProtocolClient
 from ctrader_openapi.common.enums import TrendbarPeriod
-from ctrader_openapi.common.models import Bar, DepthQuote, SpotTick, SymbolInfo
+from ctrader_openapi.common.models import (
+    AssetClass,
+    AssetInfo,
+    Bar,
+    ConversionSymbol,
+    DepthQuote,
+    SpotTick,
+    SymbolCategory,
+    SymbolInfo,
+)
 
 from ctrader_openapi.common.utils import price_from_relative, volume_from_api
 from ctrader_openapi.storage.noop_store import NoOpTickStore
@@ -123,7 +132,7 @@ class MarketDataManager:
         req = ProtoOASymbolByIdReq()
         req.ctidTraderAccountId = account_id
         req.symbolId.extend(symbol_ids)
-        res = await (await self._proto.send(req))
+        res = await self._proto.send_wait(req)
 
         for sym in getattr(res, "symbol", []):
             sid = sym.symbolId
@@ -153,7 +162,7 @@ class MarketDataManager:
         """Load the account's symbol list and optionally enrich the first N."""
         req = ProtoOASymbolsListReq()
         req.ctidTraderAccountId = account_id
-        res = await (await self._proto.send(req))
+        res = await self._proto.send_wait(req)
 
         loaded_ids: list[int] = []
         for sym in getattr(res, "symbol", []):
@@ -208,7 +217,7 @@ class MarketDataManager:
         req.ctidTraderAccountId = account_id
         req.symbolId.extend(new_ids)
         req.subscribeToSpotTimestamp = True
-        await (await self._proto.send(req))
+        await self._proto.send_wait(req)
         current.update(new_ids)
         logger.info("Subscribed to spots for account %d: %s", account_id, new_ids)
 
@@ -220,7 +229,7 @@ class MarketDataManager:
         req.ctidTraderAccountId = account_id
         req.symbolId = symbol_id
         req.period = TrendbarPeriod(period).to_proto()
-        await (await self._proto.send(req))
+        await self._proto.send_wait(req)
         self._subscribed_bars.setdefault(symbol_id, set()).add(period)
         logger.info("Subscribed to live bars %s %s", symbol_id, period)
 
@@ -231,7 +240,7 @@ class MarketDataManager:
         req.ctidTraderAccountId = account_id
         req.symbolId = symbol_id
         req.period = TrendbarPeriod(period).to_proto()
-        await (await self._proto.send(req))
+        await self._proto.send_wait(req)
         self._subscribed_bars.get(symbol_id, set()).discard(period)
         logger.info("Unsubscribed from live bars %s %s", symbol_id, period)
 
@@ -248,7 +257,7 @@ class MarketDataManager:
         req = ProtoOASubscribeDepthQuotesReq()
         req.ctidTraderAccountId = account_id
         req.symbolId.extend(new_ids)
-        await (await self._proto.send(req))
+        await self._proto.send_wait(req)
         current.update(new_ids)
         logger.info("Subscribed to depth: %s", new_ids)
 
@@ -262,7 +271,7 @@ class MarketDataManager:
         req = ProtoOAUnsubscribeDepthQuotesReq()
         req.ctidTraderAccountId = account_id
         req.symbolId.extend(ids)
-        await (await self._proto.send(req))
+        await self._proto.send_wait(req)
         current.difference_update(ids)
         logger.info("Unsubscribed from depth for account %d: %s", account_id, ids)
 
@@ -274,7 +283,7 @@ class MarketDataManager:
         req = ProtoOAUnsubscribeSpotsReq()
         req.ctidTraderAccountId = account_id
         req.symbolId.extend(ids)
-        await (await self._proto.send(req))
+        await self._proto.send_wait(req)
         current.difference_update(ids)
 
     # ── Historical data ────────────────────────────────────────────────────────
@@ -297,7 +306,7 @@ class MarketDataManager:
         req.toTimestamp = to_timestamp
         if count:
             req.count = count
-        res: ProtoOAGetTrendbarsRes = await (await self._proto.send(req))
+        res: ProtoOAGetTrendbarsRes = await self._proto.send_wait(req)
         return self._parse_trendbars_res(res, symbol_id, account_id)
 
     async def get_historical_ticks(
@@ -315,7 +324,7 @@ class MarketDataManager:
         req.type = quote_type
         req.fromTimestamp = from_timestamp
         req.toTimestamp = to_timestamp
-        res: ProtoOAGetTickDataRes = await (await self._proto.send(req))
+        res: ProtoOAGetTickDataRes = await self._proto.send_wait(req)
         return self._parse_tick_data_res(res, symbol_id, account_id)
 
     def _parse_trendbars_res(
@@ -370,41 +379,63 @@ class MarketDataManager:
 
     # ── Symbol exploration ────────────────────────────────────────────────────
 
-    async def get_asset_list(self, account_id: int) -> Any:
+    async def get_asset_list(self, account_id: int) -> list[AssetInfo]:
         """Fetch the list of assets available for the account."""
         req = ProtoOAAssetListReq()
         req.ctidTraderAccountId = account_id
-        return await (await self._proto.send(req))
+        res = await self._proto.send_wait(req)
+        return [
+            AssetInfo(
+                asset_id=getattr(a, "assetId", 0),
+                name=getattr(a, "name", ""),
+                display_name=getattr(a, "displayName", ""),
+            )
+            for a in getattr(res, "asset", [])
+        ]
 
-    async def get_asset_class_list(self, account_id: int) -> Any:
+    async def get_asset_class_list(self, account_id: int) -> list[AssetClass]:
         """Fetch the list of asset classes available for the account."""
         req = ProtoOAAssetClassListReq()
         req.ctidTraderAccountId = account_id
-        return await (await self._proto.send(req))
+        res = await self._proto.send_wait(req)
+        return [
+            AssetClass(
+                id=getattr(c, "id", 0),
+                name=getattr(c, "name", ""),
+            )
+            for c in getattr(res, "assetClass", [])
+        ]
 
-    async def get_symbol_category_list(self, account_id: int) -> Any:
+    async def get_symbol_category_list(self, account_id: int) -> list[SymbolCategory]:
         """Fetch the list of symbol categories available for the account."""
         req = ProtoOASymbolCategoryListReq()
         req.ctidTraderAccountId = account_id
-        return await (await self._proto.send(req))
+        res = await self._proto.send_wait(req)
+        return [
+            SymbolCategory(
+                id=getattr(c, "id", 0),
+                name=getattr(c, "name", ""),
+                is_default=getattr(c, "isDefault", False),
+            )
+            for c in getattr(res, "symbolCategory", [])
+        ]
 
     async def get_symbols_for_conversion(
         self, account_id: int, first_asset_id: int, last_asset_id: int
-    ) -> Any:
-        """Fetch symbols that can be used for currency conversion between two assets.
-
-        Parameters
-        ----------
-        account_id:
-            The cTID trader account ID.
-        first_asset_id, last_asset_id:
-            Asset IDs (obtained from ``ProtoOAAssetListReq`` / ``get_asset_list``).
-        """
+    ) -> list[ConversionSymbol]:
+        """Fetch symbols that can be used for currency conversion between two assets."""
         req = ProtoOASymbolsForConversionReq()
         req.ctidTraderAccountId = account_id
         req.firstAssetId = first_asset_id
         req.lastAssetId = last_asset_id
-        return await (await self._proto.send(req))
+        res = await self._proto.send_wait(req)
+        return [
+            ConversionSymbol(
+                symbol_id=getattr(s, "symbolId", 0),
+                symbol_name=getattr(s, "symbolName", ""),
+            )
+            for s in getattr(res, "symbol", [])
+        ]
 
     # ── Event handlers ─────────────────────────────────────────────────────────
 
@@ -543,4 +574,4 @@ class MarketDataManager:
         req.ctidTraderAccountId = account_id
         req.symbolId = symbol_id
         req.period = TrendbarPeriod(period).to_proto()
-        await (await self._proto.send(req))
+        await self._proto.send_wait(req)

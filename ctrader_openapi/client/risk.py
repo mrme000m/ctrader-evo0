@@ -46,13 +46,6 @@ class RiskManager:
     config: RiskConfig = field(default_factory=RiskConfig)
 
     def __post_init__(self) -> None:
-        import warnings
-
-        warnings.warn(
-            "RiskManager is deprecated: use framework.risk.RiskGate instead",
-            DeprecationWarning,
-            stacklevel=2,
-        )
         self._open_lots: dict[int, float] = {}
         self._position_count: int = 0
         self._consecutive_losses: int = 0
