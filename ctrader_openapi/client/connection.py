@@ -49,9 +49,15 @@ from ctrader_openapi.common.models import (
     AssetClass,
     AssetInfo,
     Bar,
+    CashFlowEntry,
     ConversionSymbol,
+    CtidProfile,
+    DealEntry,
     DepthQuote,
+    DynamicLeverageInfo,
     ExecutionEvent,
+    MarginCallThreshold,
+    OrderEntry,
     SpotTick,
     StreamEvent,
     SymbolCategory,
@@ -216,6 +222,8 @@ class MultiAccountConnection:
             )
             return
         record["access_token"] = new_access_token
+        record.pop("_auth_status", None)
+        record.pop("_auth_error", None)
         logger.info(
             "[%s] Token synced for account %d", self.environment, account_id
         )
@@ -302,42 +310,42 @@ class MultiAccountConnection:
 
     async def get_cash_flow_history(
         self, account_id: int, from_timestamp: int, to_timestamp: int
-    ) -> Any:
+    ) -> list[CashFlowEntry]:
         return await self._execution.get_cash_flow_history(
             account_id, from_timestamp, to_timestamp
         )
 
     async def get_deal_list_by_position_id(
         self, account_id: int, position_id: int
-    ) -> Any:
+    ) -> list[DealEntry]:
         return await self._execution.get_deal_list_by_position_id(
             account_id, position_id
         )
 
     async def get_order_list_by_position_id(
         self, account_id: int, position_id: int
-    ) -> Any:
+    ) -> list[OrderEntry]:
         return await self._execution.get_order_list_by_position_id(
             account_id, position_id
         )
 
-    async def get_deal_offset_list(self, account_id: int, deal_id: int) -> Any:
+    async def get_deal_offset_list(self, account_id: int, deal_id: int) -> list[DealEntry]:
         return await self._execution.get_deal_offset_list(account_id, deal_id)
 
-    async def get_margin_call_list(self, account_id: int) -> Any:
+    async def get_margin_call_list(self, account_id: int) -> list[MarginCallThreshold]:
         return await self._execution.get_margin_call_list(account_id)
 
-    async def update_margin_call(self, account_id: int, margin_call: Any) -> Any:
+    async def update_margin_call(self, account_id: int, margin_call: Any) -> list[MarginCallThreshold]:
         return await self._execution.update_margin_call(account_id, margin_call)
 
     async def get_dynamic_leverage_by_id(
         self, account_id: int, leverage_id: int
-    ) -> Any:
+    ) -> DynamicLeverageInfo:
         return await self._execution.get_dynamic_leverage_by_id(
             account_id, leverage_id
         )
 
-    async def get_ctid_profile_by_token(self, access_token: str) -> Any:
+    async def get_ctid_profile_by_token(self, access_token: str) -> CtidProfile | None:
         return await self._execution.get_ctid_profile_by_token(access_token)
 
     # ── Symbol metadata helpers ────────────────────────────────────────────────
@@ -374,12 +382,15 @@ class MultiAccountConnection:
         record = self._accounts.get(account_id)
         if not record:
             return False
+        if record.get("_auth_status") == "failed":
+            return False
         try:
             await self._protocol.authorize_account(
                 account_id, record["access_token"]
             )
             await self._load_symbols(account_id)
             await self._reconcile_account(account_id)
+            record["_auth_status"] = "authorized"
             await self._emit(
                 "ACCOUNT_AUTH",
                 account_id,
@@ -393,6 +404,8 @@ class MultiAccountConnection:
                 account_id,
                 exc,
             )
+            record["_auth_status"] = "failed"
+            record["_auth_error"] = str(exc)
             await self._emit(
                 "ACCOUNT_AUTH",
                 account_id,

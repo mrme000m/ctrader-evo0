@@ -20,6 +20,58 @@ if TYPE_CHECKING:
     from ctrader_openapi.common.config import CTRaderConfig
 
 
+async def _warmup_connections(
+    manager: MultiAccountSessionManager,
+    store: accounts.AccountStore,
+) -> None:
+    """Connect to cTrader and authorize all saved accounts on startup."""
+    import logging
+    _logger = logging.getLogger(__name__)
+
+    saved = store.list_accounts()
+    if not saved:
+        _logger.info("No saved accounts to warm up")
+        return
+
+    for is_live in (False, True):
+        conn = manager.get_connection(is_live)
+        if not conn.is_connected:
+            try:
+                await conn.connect()
+                _logger.info("%s connection warmed up", "live" if is_live else "demo")
+            except Exception as exc:
+                _logger.warning("Warmup connect failed for %s: %s", "live" if is_live else "demo", exc)
+                continue
+
+    for meta in saved:
+        account_id = int(meta["accountId"])
+        is_live = bool(meta.get("live"))
+        conn = manager.get_connection(is_live)
+        if account_id in conn.accounts:
+            continue
+        full = store.get_account(account_id)
+        if full and full.get("access_token"):
+            try:
+                await manager.add_account(
+                    account_id=account_id,
+                    access_token=full["access_token"],
+                    is_live=is_live,
+                    metadata={
+                        k: meta.get(k)
+                        for k in (
+                            "brokerName",
+                            "brokerTitle",
+                            "depositCurrency",
+                            "accountNumber",
+                            "accountStatus",
+                            "traderAccountType",
+                        )
+                    },
+                )
+            except Exception as exc:
+                _logger.warning("Warmup auth failed for account %d: %s", account_id, exc)
+
+
 def create_app(
     client_id: str | None = None,
     client_secret: str | None = None,
@@ -117,6 +169,10 @@ def create_app(
     # Background lifecycle.
     async def _start_background(_app: web.Application) -> None:
         await ws_gateway.start()
+        manager = _app["manager"]
+        store = _app["store"]
+        import asyncio as _asyncio
+        _asyncio.create_task(_warmup_connections(manager, store))
 
     async def _cleanup_background(_app: web.Application) -> None:
         await ws_gateway.stop()

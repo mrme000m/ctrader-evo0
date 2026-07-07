@@ -279,9 +279,15 @@ async function removeAccount(accountId) {
 }
 
 function hideDataPanels() {
+  const noAcct = document.getElementById('no-account-state');
+  noAcct.style.display = 'block';
+  noAcct.innerHTML = 'Select an account from the sidebar to view trading data.';
   document.getElementById('summary-stats').style.display = 'none';
   document.getElementById('data-panel').style.display = 'none';
-  document.getElementById('no-account-state').style.display = 'block';
+}
+
+async function reconnectAccount() {
+  location.href = '/api/connect';
 }
 
 /* ── Data Fetch ────────────────────────────────────────────────────────── */
@@ -301,9 +307,27 @@ async function fetchData() {
   });
 
   try {
-    const data = await api('/api/data', 'POST', {
-      account_id: parseInt(id), is_live: State.selectedIsLive
+    const res = await fetch('/api/data', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        account_id: parseInt(id), is_live: State.selectedIsLive
+      })
     });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 401 && (data.error === 'INVALID_TOKEN' || data.description)) {
+        document.getElementById('no-account-state').style.display = 'block';
+        document.getElementById('summary-stats').style.display = 'none';
+        document.getElementById('data-panel').style.display = 'none';
+        document.getElementById('no-account-state').innerHTML =
+          '<div class="error-box" style="margin-bottom:8px;">Token expired or invalid for account #' + id + '.</div>' +
+          '<button class="btn btn-primary" onclick="reconnectAccount()">Re-authenticate</button>';
+        toast('Token expired — re-authenticate to continue.', 'error');
+        return;
+      }
+      throw new Error(data.error || data.detail || ('HTTP ' + res.status));
+    }
     State.tcpData = data.tcp || {};
     renderSummaryStats(State.tcpData);
     renderTabbedData(State.tcpData);
@@ -586,7 +610,10 @@ async function subscribeSpots() {
 function bindUI() {
   // Add account
   document.getElementById('btn-add-account').addEventListener('click', () => {
-    location.href = '/api/connect';
+    const btn = document.getElementById('btn-add-account');
+    btn.disabled = true;
+    btn.textContent = '…';
+    location.href = '/api/connect?redirecting=1';
   });
 
   // Trade buttons
@@ -679,18 +706,39 @@ async function init() {
     if (failed) toast('Added but discovery failed — reconnect to resolve.', 'error');
     else toast('Account' + (count > 1 ? 's' : '') + ' added (' + count + ').', 'success');
     history.replaceState({}, document.title, '/');
-  }
-
-  // Restore selected account
-  const savedId = localStorage.getItem(STORAGE_KEYS.ACCOUNT_ID);
-  const savedLive = localStorage.getItem(STORAGE_KEYS.IS_LIVE) === '1';
-  if (savedId) {
-    State.selectedAccountId = savedId;
-    State.selectedIsLive = savedLive;
+  } else if (params.get('redirecting') === '1') {
+    toast('Redirecting to cTrader login...', 'info');
+    history.replaceState({}, document.title, '/');
   }
 
   bindUI();
   await loadAccounts();
+
+  // Restore selected account — validate it still exists
+  const savedId = localStorage.getItem(STORAGE_KEYS.ACCOUNT_ID);
+  const savedLive = localStorage.getItem(STORAGE_KEYS.IS_LIVE) === '1';
+  if (savedId) {
+    const exists = State.accounts.some(
+      a => String(a.accountId) === String(savedId) && a.live === savedLive
+    );
+    if (exists) {
+      State.selectedAccountId = savedId;
+      State.selectedIsLive = savedLive;
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.ACCOUNT_ID);
+      localStorage.removeItem(STORAGE_KEYS.IS_LIVE);
+    }
+  }
+
+  // Auto-select first account if nothing is selected
+  if (!State.selectedAccountId && State.accounts.length > 0) {
+    const first = State.accounts[0];
+    State.selectedAccountId = first.accountId;
+    State.selectedIsLive = first.live || false;
+    localStorage.setItem(STORAGE_KEYS.ACCOUNT_ID, first.accountId);
+    localStorage.setItem(STORAGE_KEYS.IS_LIVE, first.live ? '1' : '0');
+    renderAccounts();
+  }
 
   // If we have a selected account, fetch data
   if (State.selectedAccountId) {

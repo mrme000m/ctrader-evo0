@@ -20,11 +20,11 @@ from ctrader_openapi.server import accounts
 from ctrader_openapi.server.account_snapshot import fetch_account_snapshot
 from ctrader_openapi.server.config import ServerConfig
 from ctrader_openapi.server.oauth_controller import OAuthController
-from ctrader_openapi.server.webui import _template_path
 
 # Health and metrics endpoints have moved to ctrader_openapi.server.routes.health
 # Re-export for backward compatibility.
 from ctrader_openapi.server.routes.health import health, metrics  # noqa: F401
+from ctrader_openapi.server.webui import _template_path
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +127,7 @@ async def callback(request: web.Request) -> web.Response:
         return web.Response(text=str(exc), status=400)
 
     store = _store(request)
+    manager = _manager(request)
     discovered = result["accounts"]
     if not discovered:
         store.upsert_account(
@@ -139,8 +140,10 @@ async def callback(request: web.Request) -> web.Response:
         raise web.HTTPFound("/?added=1&failed_discovery=1")
 
     for acc in discovered:
+        account_id = acc["accountId"]
+        is_live = bool(acc.get("live"))
         store.upsert_account(
-            account_id=acc["accountId"],
+            account_id=account_id,
             access_token=result["access_token"],
             refresh_token=result["refresh_token"],
             expires_at=result["expires_at"],
@@ -160,6 +163,27 @@ async def callback(request: web.Request) -> web.Response:
             live=acc.get("live"),
             userId=result["user_id"],
         )
+        conn = manager.get_connection(is_live)
+        if int(account_id) not in conn.accounts:
+            try:
+                if not conn.is_connected:
+                    await conn.connect()
+                await manager.add_account(
+                    account_id=int(account_id),
+                    access_token=result["access_token"],
+                    is_live=is_live,
+                    metadata={
+                        "brokerName": acc.get("brokerName", ""),
+                        "brokerTitle": acc.get("brokerTitle", ""),
+                        "depositCurrency": acc.get("depositCurrency", ""),
+                        "accountNumber": acc.get("accountNumber"),
+                        "accountStatus": acc.get("accountStatus", ""),
+                        "traderAccountType": acc.get("traderAccountType", ""),
+                    },
+                )
+                logger.info("Account %d added to %s connection after OAuth", int(account_id), "live" if is_live else "demo")
+            except Exception as exc:
+                logger.warning("Failed to add account %d after OAuth: %s", int(account_id), exc)
 
     raise web.HTTPFound(f"/?added=1&accounts={len(discovered)}")
 
@@ -190,7 +214,6 @@ async def api_account_remove(request: web.Request) -> web.Response:
 
 
 async def api_accounts(request: web.Request) -> web.Response:
-    cfg = _server_cfg(request)
     body = await request.json()
     account_id = body.get("account_id")
     if not account_id:
@@ -233,7 +256,17 @@ async def api_data(request: web.Request) -> web.Response:
         # Frontend expects the payload nested under "tcp"
         return web.json_response({"tcp": snapshot})
     except CTraderProtocolError as exc:
-        if "ACCESS_TOKEN" in exc.error_code or "ACCESS_DENIED" in exc.error_code:
+        # cTrader may return INVALID_REQUEST / INVALID_REQUEST / NOT_AUTHORIZED
+        # when the account access token has expired or is mismatched.
+        _auth_err = (
+            "ACCESS_TOKEN" in exc.error_code
+            or "ACCESS_DENIED" in exc.error_code
+            or (
+                exc.error_code in ("INVALID_REQUEST", "NOT_AUTHORIZED")
+                and (exc.description or "").lower().find("not authorized") >= 0
+            )
+        )
+        if _auth_err:
             logger.warning(
                 "Token invalid for account %s: %s", account_id, exc
             )
