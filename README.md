@@ -16,6 +16,20 @@ pip install git+https://github.com/mrme000m/ctrader-evo0.git
 pip install "git+https://github.com/mrme000m/ctrader-evo0.git#egg=ctrader-openapi[all]"
 ```
 
+The package is structured as a small core plus incremental, well-defined extras:
+
+| Extra | Purpose | Key imports |
+|-------|---------|-------------|
+| *(base)* | Core connection, protocol, events, config, models | `CTraderHub`, `CTraderSession`, `CTRaderConfig` |
+| `[trading]` | Order execution, position management, convenience wrapper | `ExecutionManager`, `TradingAccount` |
+| `[market-data]` | Live subscriptions, tick/bar storage, query/analytics | `MarketDataStore`, `MarketDataStream`, `IndicatorService` |
+| `[indicators]` | Technical indicators on OHLCV series (needs `numpy`) | `SMA`, `EMA`, `RSI`, `ATR` |
+| `[auth]` | User identity, encrypted token vault, account linking | `AuthenticatedHub`, `LocalTokenVault` |
+| `[server]` | aiohttp dashboard + REST + WebSocket gateway | `create_app` |
+| `[all]` | Everything above | — |
+
+By default `CTraderHub` keeps backwards-compatible behaviour (all layers enabled). Opt into a minimal core with `features={"trading": False, "market_data": False}`.
+
 ### 2. Configure
 
 Set three environment variables (or pass them directly in code):

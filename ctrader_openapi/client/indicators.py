@@ -20,10 +20,19 @@ except ImportError:
 from ctrader_openapi.client.series import OHLCVSeries
 
 
+def _ensure_numpy() -> None:
+    if np is None:
+        raise RuntimeError(
+            "numpy is required for indicators. "
+            "Install with: pip install ctrader-openapi[indicators]"
+        )
+
+
 class Indicator(ABC):
     """Abstract indicator that computes a scalar from a price series."""
 
     def __init__(self, period: int):
+        _ensure_numpy()
         self.period = period
 
     @abstractmethod
@@ -80,12 +89,12 @@ class ATR(Indicator):
             return None
         c = series.close[: series.count]
         h = series.high[: series.count]
-        l = series.low[: series.count]
+        lo = series.low[: series.count]
         tr = np.maximum(
-            h[-self.period :] - l[-self.period :],
+            h[-self.period :] - lo[-self.period :],
             np.maximum(
                 np.abs(h[-self.period :] - c[-self.period - 1 : -1]),
-                np.abs(l[-self.period :] - c[-self.period - 1 : -1]),
+                np.abs(lo[-self.period :] - c[-self.period - 1 : -1]),
             ),
         )
         return float(np.mean(tr))
@@ -125,8 +134,8 @@ class Stochastic(Indicator):
     def compute(self, series: OHLCVSeries) -> float | None:
         if series.count < self.period:
             return None
-        o, h, l, c = series.get_ohlc(self.period)
-        lowest = np.min(l)
+        o, h, lo, c = series.get_ohlc(self.period)
+        lowest = np.min(lo)
         highest = np.max(h)
         if highest == lowest:
             return 50.0

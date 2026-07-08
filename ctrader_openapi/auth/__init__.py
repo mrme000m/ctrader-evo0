@@ -1,4 +1,14 @@
-"""Auth layer — user identity, account linking, and encrypted token vault.
+"""Auth layer — optional extension for user identity, account linking, and encrypted token vault.
+
+This sub-package is an incremental optional extension of the core package.
+Install the local backend with::
+
+    pip install ctrader-openapi[auth]
+
+Or the Appwrite-backed cloud backend with::
+
+    pip install ctrader-openapi[appwrite]
+
 
 Quick start (local mode)::
 

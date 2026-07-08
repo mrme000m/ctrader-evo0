@@ -1,4 +1,13 @@
-"""Market data layer — storage, query, indicators, streaming, and REST."""
+"""Market data layer — optional extension for storage, query, indicators, streaming, and REST.
+
+This sub-package is an incremental optional extension of the core package; it
+gives you live spot/bar/depth subscriptions, tick/bar persistence, SQL-style
+analytics, and the indicator service. Install with::
+
+    pip install ctrader-openapi[market-data]
+
+The ``[market-data]`` extra also installs ``[indicators]``.
+"""
 
 from ctrader_openapi.market_data.book_builder import OrderBookBuilder
 from ctrader_openapi.market_data.formatters import (

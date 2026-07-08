@@ -1,8 +1,9 @@
 """Transport lifecycle orchestrator for a single cTrader environment.
 
 Extracted from :class:`MultiAccountConnection` so that transport +
-reconnection + raw frame dispatch live in a focused class while account
-management / trading / event routing stay in the connection.
+reconnection + raw frame dispatch live in a focused core class. Optional
+market-data handling is wired in lazily when the ``market_data`` feature is
+enabled.
 """
 
 from __future__ import annotations
@@ -11,10 +12,8 @@ import asyncio
 import logging
 from typing import Any
 
-from ctrader_openapi.client.market import MarketDataManager
 from ctrader_openapi.client.protocol import CTraderProtocolClient
 from ctrader_openapi.client.transport import make_transport
-from ctrader_openapi.storage.tick_store import TickStore
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +37,10 @@ class ConnectionOrchestrator:
     on_disconnect:
         Optional async callback invoked when the transport disconnects.
     tick_store:
-        Optional persistent tick store passed to :class:`MarketDataManager`.
+        Optional persistent tick store passed to :class:`MarketDataManager`
+        when the market-data feature is enabled.
+    features:
+        Feature flags from the parent :class:`CTraderHub`.
     """
 
     def __init__(
@@ -49,13 +51,15 @@ class ConnectionOrchestrator:
         transport_type: str = "tcp",
         on_reconnect: Any = None,
         on_disconnect: Any = None,
-        tick_store: TickStore | None = None,
+        tick_store: Any = None,
+        features: dict[str, bool] | None = None,
     ) -> None:
         self._client_id = client_id
         self._client_secret = client_secret
         self._use_live = use_live
         self._transport_type = transport_type
         self._on_reconnect_cb = on_reconnect
+        self._features = dict(features) if features else {"market_data": True}
         self._tasks: list[asyncio.Task[Any]] = []
         self._lock = asyncio.Lock()
 
@@ -69,9 +73,14 @@ class ConnectionOrchestrator:
         self._protocol = CTraderProtocolClient(
             self._transport, client_id, client_secret
         )
-        self._market_data = MarketDataManager(
-            self._protocol, auto_subscribe=False, tick_store=tick_store
-        )
+        self._market_data: Any | None = None
+        self._tick_store = tick_store
+        if self._features.get("market_data", True):
+            from ctrader_openapi.client.market import MarketDataManager as _MarketDataManager
+
+            self._market_data = _MarketDataManager(
+                self._protocol, auto_subscribe=False, tick_store=tick_store
+            )
 
     # ── Properties ───────────────────────────────────────────────────────────
 
@@ -84,7 +93,7 @@ class ConnectionOrchestrator:
         return self._protocol
 
     @property
-    def market_data(self) -> MarketDataManager:
+    def market_data(self) -> Any:
         return self._market_data
 
     @property
@@ -119,13 +128,7 @@ class ConnectionOrchestrator:
     # ── Transport callbacks ──────────────────────────────────────────────────
 
     async def _on_reconnect(self) -> None:
-        """Called by the transport after a successful reconnect.
-
-        The transport has already re-established the underlying connection;
-        we only need to restart the protocol layer (heartbeat loop, etc.)
-        and then invoke the application-level callback which replays auth
-        and subscriptions.
-        """
+        """Called by the transport after a successful reconnect."""
         async with self._lock:
             await self._protocol.start()
             logger.info(

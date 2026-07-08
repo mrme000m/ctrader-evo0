@@ -1,6 +1,7 @@
 """Convenience layer for intuitive single-account trading.
 
-Provides a :class:`TradingAccount` wrapper that sits on top of the core
+This module is part of the ``[trading]`` optional feature layer. It provides
+a :class:`TradingAccount` wrapper that sits on top of the core
 :class:`~ctrader_openapi.CTraderHub` and exposes human-friendly order
 methods with automatic symbol-name resolution.
 

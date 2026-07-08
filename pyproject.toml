@@ -36,39 +36,67 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Backward-compat aliases — these extras are now part of the base install or
-# covered by other extras. Kept empty so existing pip commands don't break.
-server = []
-crypto = []
-# Feature extras
-yaml = [
-    "PyYAML>=6.0",
-]
+# ── Feature extras ───────────────────────────────────────────────────────────
+# Base install (ctrader-openapi) gives the core: transport, protocol, events,
+# config, models, TokenManager and the CTraderHub connection façade.
+# Each extra below adds one well-defined layer.
+
+# Core is implicit; listed here only for explicit installs.
+core = []
+
+# Trading layer: order execution, position management, pre-trade risk checks,
+# and the TradingAccount convenience wrapper.
+# No extra Python dependencies beyond the base package.
+trading = []
+
+# Indicators layer: technical analysis on OHLCV series. Requires numpy.
 indicators = [
     "numpy>=1.21",
 ]
+
+# Market-data layer: live subscriptions, SQLite persistence, query/analytics
+# service, and the indicator service. Pulls in indicators.
+market-data = [
+    "ctrader-openapi[indicators]",
+]
+
+# Auth layer: user identity, encrypted token vault, account linking.
+# Local backend uses bcrypt + PyJWT + cryptography. Use [appwrite] for the
+# Appwrite-backed cloud version.
 auth = [
     "bcrypt>=4.0",
     "PyJWT>=2.0",
     "cryptography>=41.0",
 ]
+
 appwrite = [
     "ctrader-openapi[auth]",
     "appwrite>=21.0.0",
 ]
-# Convenience bundle for the market-data analytics layer (indicators, SQL aggregates)
-market-data = [
-    "ctrader-openapi[indicators]",
+
+# Server layer: aiohttp dashboard, REST API and WebSocket gateway.
+# aiohttp is already a base dependency; the server extra also enables
+# the market-data layer that the dashboard uses.
+server = [
+    "ctrader-openapi[market-data]",
 ]
+
+# Supporting extras
+yaml = [
+    "PyYAML>=6.0",
+]
+
 # Install everything at once
+all = [
+    "ctrader-openapi[yaml,indicators,trading,market-data,auth,appwrite,server]",
+]
+
+# Development dependencies
 dev = [
     "pytest>=7.0",
     "pytest-asyncio>=0.21",
     "mypy>=1.0",
     "ruff>=0.1",
-]
-all = [
-    "ctrader-openapi[yaml,indicators,auth,appwrite,market-data]",
 ]
 
 [project.scripts]

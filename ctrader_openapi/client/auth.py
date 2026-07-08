@@ -17,9 +17,11 @@ a background task that refreshes tokens before they expire.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +54,7 @@ class TokenManager:
         client_id: str,
         client_secret: str,
         token_data: TokenData | None = None,
-        on_refresh: callable | None = None,
+        on_refresh: Callable[..., Any] | None = None,
     ):
         self._client_id = client_id
         self._client_secret = client_secret
@@ -213,8 +215,6 @@ class TokenManager:
         """Cancel the auto-refresh background task."""
         if self._refresh_task:
             self._refresh_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._refresh_task
-            except asyncio.CancelledError:
-                pass
             self._refresh_task = None

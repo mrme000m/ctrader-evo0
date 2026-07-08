@@ -25,7 +25,7 @@ import asyncio
 import logging
 import time
 from collections import defaultdict
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ctrader_openapi.client._protocol_helpers import (
     _env_name,
@@ -37,12 +37,14 @@ from ctrader_openapi.client._protocol_helpers import (
 )
 from ctrader_openapi.client.connection_orchestrator import ConnectionOrchestrator
 from ctrader_openapi.client.events import AsyncEventBus
-from ctrader_openapi.client.execution import ExecutionManager
-from ctrader_openapi.client.market import MarketDataManager
 from ctrader_openapi.client.metrics import ClientMetrics
 from ctrader_openapi.client.protocol import CTraderProtocolClient
-from ctrader_openapi.client.risk import RiskConfig, RiskManager
 from ctrader_openapi.client.state import AccountStateManager
+
+if TYPE_CHECKING:
+    from ctrader_openapi.client.execution import ExecutionManager
+    from ctrader_openapi.client.market import MarketDataManager
+    from ctrader_openapi.client.risk import RiskConfig, RiskManager
 from ctrader_openapi.common.constants import VOLUME_SCALE
 from ctrader_openapi.common.enums import ExecutionType
 from ctrader_openapi.common.models import (
@@ -72,6 +74,9 @@ logger = logging.getLogger(__name__)
 class MultiAccountConnection:
     """One connection shared by every authorized account in one environment."""
 
+    _orchestrator: ConnectionOrchestrator
+    _protocol: CTraderProtocolClient
+
     def __init__(
         self,
         client_id: str,
@@ -81,17 +86,27 @@ class MultiAccountConnection:
         transport_type: str = "tcp",
         risk_config: RiskConfig | None = None,
         tick_store: TickStore | None = None,
+        features: dict[str, bool] | None = None,
     ):
+        from ctrader_openapi.features import normalize_features
+
         self._client_id = client_id
         self._client_secret = client_secret
         self._use_live = use_live
         self._event_bus = event_bus
         self._transport_type = transport_type
+        self._features = normalize_features(features)
+
+        from ctrader_openapi.client.risk import RiskConfig as _RiskConfig
 
         self._accounts: dict[int, dict[str, Any]] = {}
         self._account_state = AccountStateManager()
-        self._risk_config = risk_config or RiskConfig()
-        self._risk_manager = RiskManager(self._risk_config)
+        self._risk_config = risk_config or _RiskConfig()
+        # Risk and execution managers are created lazily when the trading
+        # feature is used, but we keep the RiskConfig available for callers
+        # that want to inspect defaults without enabling trading.
+        self._risk_manager: RiskManager | None = None
+        self._execution: ExecutionManager | None = None
         self._metrics = ClientMetrics()
         self._symbol_cache: dict[int, dict[int, SymbolInfo]] = defaultdict(dict)
         self._spot_subscriptions: dict[int, set[int]] = defaultdict(set)
@@ -104,15 +119,12 @@ class MultiAccountConnection:
             on_reconnect=self._after_reconnect,
             on_disconnect=lambda: self._orchestrator.protocol.cancel_pending(),  # noqa: PLW0108
             tick_store=tick_store,
+            features=self._features,
         )
         self._protocol = self._orchestrator.protocol
-        self._market_data = self._orchestrator.market_data
-        self._execution = ExecutionManager(
-            self._protocol, self._market_data, risk_manager=self._risk_manager
-        )
 
-        # Wire market data events into our event bus.
-        self._market_data._emit = self._emit_market_event
+        if self._orchestrator.market_data is not None:
+            self._orchestrator.market_data._emit = self._emit_market_event
         self._register_handlers()
 
     # ── Properties ─────────────────────────────────────────────────────────────
@@ -120,6 +132,10 @@ class MultiAccountConnection:
     @property
     def environment(self) -> str:
         return _env_name(self._use_live)
+
+    @property
+    def features(self) -> dict[str, bool]:
+        return dict(self._features)
 
     @property
     def is_connected(self) -> bool:
@@ -131,10 +147,34 @@ class MultiAccountConnection:
 
     @property
     def market_data(self) -> MarketDataManager:
-        return self._orchestrator.market_data
+        """Market-data manager; only available when the feature is enabled."""
+        if not self._features.get("market_data"):
+            from ctrader_openapi.common.exceptions import FeatureNotAvailable
+
+            raise FeatureNotAvailable(
+                "Market-data features are disabled. "
+                "Install with: pip install ctrader-openapi[market-data]"
+            )
+        return cast(MarketDataManager, self._orchestrator.market_data)
 
     @property
     def execution(self) -> ExecutionManager:
+        """Execution manager; only available when the trading feature is enabled."""
+        if not self._features.get("trading"):
+            from ctrader_openapi.common.exceptions import FeatureNotAvailable
+
+            raise FeatureNotAvailable(
+                "Trading features are disabled. "
+                "Install with: pip install ctrader-openapi[trading]"
+            )
+        if self._execution is None:
+            from ctrader_openapi.client.execution import ExecutionManager as _ExecutionManager
+
+            self._execution = _ExecutionManager(
+                self._protocol,
+                self._orchestrator.market_data,
+                risk_manager=self.risk_manager,
+            )
         return self._execution
 
     @property
@@ -151,6 +191,11 @@ class MultiAccountConnection:
 
     @property
     def risk_manager(self) -> RiskManager:
+        """Lazy-create the risk manager when trading is enabled."""
+        if self._risk_manager is None:
+            from ctrader_openapi.client.risk import RiskManager as _RiskManager
+
+            self._risk_manager = _RiskManager(self._risk_config)
         return self._risk_manager
 
     @property
@@ -247,26 +292,26 @@ class MultiAccountConnection:
     async def subscribe_live_bars(
         self, account_id: int, symbol_id: int, period: str
     ) -> None:
-        await self._market_data.subscribe_live_bars(account_id, symbol_id, period)
+        await self.market_data.subscribe_live_bars(account_id, symbol_id, period)
 
     async def subscribe_depth(
         self, account_id: int, symbol_ids: list[int]
     ) -> None:
-        await self._market_data.subscribe_depth(account_id, symbol_ids)
+        await self.market_data.subscribe_depth(account_id, symbol_ids)
 
     async def get_asset_list(self, account_id: int) -> list[AssetInfo]:
-        return await self._market_data.get_asset_list(account_id)
+        return await self.market_data.get_asset_list(account_id)
 
     async def get_asset_class_list(self, account_id: int) -> list[AssetClass]:
-        return await self._market_data.get_asset_class_list(account_id)
+        return await self.market_data.get_asset_class_list(account_id)
 
     async def get_symbol_category_list(self, account_id: int) -> list[SymbolCategory]:
-        return await self._market_data.get_symbol_category_list(account_id)
+        return await self.market_data.get_symbol_category_list(account_id)
 
     async def get_symbols_for_conversion(
         self, account_id: int, first_asset_id: int, last_asset_id: int
     ) -> list[ConversionSymbol]:
-        return await self._market_data.get_symbols_for_conversion(
+        return await self.market_data.get_symbols_for_conversion(
             account_id, first_asset_id, last_asset_id
         )
 
@@ -306,47 +351,47 @@ class MultiAccountConnection:
             label=label,
             comment=comment,
         )
-        return await self._execution.submit(req)
+        return await self.execution.submit(req)
 
     async def get_cash_flow_history(
         self, account_id: int, from_timestamp: int, to_timestamp: int
     ) -> list[CashFlowEntry]:
-        return await self._execution.get_cash_flow_history(
+        return await self.execution.get_cash_flow_history(
             account_id, from_timestamp, to_timestamp
         )
 
     async def get_deal_list_by_position_id(
         self, account_id: int, position_id: int
     ) -> list[DealEntry]:
-        return await self._execution.get_deal_list_by_position_id(
+        return await self.execution.get_deal_list_by_position_id(
             account_id, position_id
         )
 
     async def get_order_list_by_position_id(
         self, account_id: int, position_id: int
     ) -> list[OrderEntry]:
-        return await self._execution.get_order_list_by_position_id(
+        return await self.execution.get_order_list_by_position_id(
             account_id, position_id
         )
 
     async def get_deal_offset_list(self, account_id: int, deal_id: int) -> list[DealEntry]:
-        return await self._execution.get_deal_offset_list(account_id, deal_id)
+        return await self.execution.get_deal_offset_list(account_id, deal_id)
 
     async def get_margin_call_list(self, account_id: int) -> list[MarginCallThreshold]:
-        return await self._execution.get_margin_call_list(account_id)
+        return await self.execution.get_margin_call_list(account_id)
 
     async def update_margin_call(self, account_id: int, margin_call: Any) -> list[MarginCallThreshold]:
-        return await self._execution.update_margin_call(account_id, margin_call)
+        return await self.execution.update_margin_call(account_id, margin_call)
 
     async def get_dynamic_leverage_by_id(
         self, account_id: int, leverage_id: int
     ) -> DynamicLeverageInfo:
-        return await self._execution.get_dynamic_leverage_by_id(
+        return await self.execution.get_dynamic_leverage_by_id(
             account_id, leverage_id
         )
 
     async def get_ctid_profile_by_token(self, access_token: str) -> CtidProfile | None:
-        return await self._execution.get_ctid_profile_by_token(access_token)
+        return await self.execution.get_ctid_profile_by_token(access_token)
 
     # ── Symbol metadata helpers ────────────────────────────────────────────────
 
@@ -354,18 +399,22 @@ class MultiAccountConnection:
         return self._symbol_cache.get(account_id, {}).get(symbol_id)
 
     async def _load_symbols(self, account_id: int) -> None:
-        ids = await self._market_data.load_symbols(account_id)
+        if not self._features.get("market_data") or self._orchestrator.market_data is None:
+            return
+        ids = await self._orchestrator.market_data.load_symbols(account_id)
         for sid in ids:
-            info = self._market_data.get_symbol(sid)
+            info = self._orchestrator.market_data.get_symbol(sid)
             if info:
                 self._symbol_cache[account_id][sid] = info
 
     async def _load_symbol_details(
         self, account_id: int, symbol_ids: list[int]
     ) -> None:
-        await self._market_data.enrich_symbols(symbol_ids, account_id)
+        if not self._features.get("market_data") or self._orchestrator.market_data is None:
+            return
+        await self._orchestrator.market_data.enrich_symbols(symbol_ids, account_id)
         for sid in symbol_ids:
-            info = self._market_data.get_symbol(sid)
+            info = self._orchestrator.market_data.get_symbol(sid)
             if info:
                 self._symbol_cache[account_id][sid] = info
 
@@ -438,15 +487,18 @@ class MultiAccountConnection:
             await self._protocol.authenticate_app()
             for account_id in list(self._accounts.keys()):
                 await self._authorize_account(account_id)
-                await self._market_data.replay_subscriptions(account_id)
+                if self._features.get("market_data") and self._orchestrator.market_data is not None:
+                    await self._orchestrator.market_data.replay_subscriptions(account_id)
         except Exception as exc:
             logger.warning("[%s] Reconnect handler failed: %s", self.environment, exc)
 
     async def _subscribe_spots(
         self, account_id: int, symbol_ids: list[int]
     ) -> None:
+        if not self._features.get("market_data") or self._orchestrator.market_data is None:
+            return
         try:
-            await self._market_data.subscribe_spots(account_id, symbol_ids)
+            await self._orchestrator.market_data.subscribe_spots(account_id, symbol_ids)
         except Exception as exc:
             logger.warning(
                 "[%s][%s] Spot subscription failed: %s",
@@ -580,15 +632,17 @@ class MultiAccountConnection:
         )
         # Market-data handlers are wired here because MarketDataManager is
         # created with auto_subscribe=False in this orchestrator.
-        self._protocol.subscribe(
-            ProtoOASpotEvent().payloadType, self._market_data._on_spot_event
-        )
-        self._protocol.subscribe(
-            ProtoOADepthEvent().payloadType, self._market_data._on_depth_event
-        )
-        self._protocol.subscribe(
-            ProtoOASymbolChangedEvent().payloadType, self._market_data._on_symbol_changed
-        )
+        if self._features.get("market_data") and self._orchestrator.market_data is not None:
+            md = self._orchestrator.market_data
+            self._protocol.subscribe(
+                ProtoOASpotEvent().payloadType, md._on_spot_event
+            )
+            self._protocol.subscribe(
+                ProtoOADepthEvent().payloadType, md._on_depth_event
+            )
+            self._protocol.subscribe(
+                ProtoOASymbolChangedEvent().payloadType, md._on_symbol_changed
+            )
 
     async def _on_execution_event(self, msg: Any) -> None:  # noqa: PLR0912, PLR0915
         account_id = msg.ctidTraderAccountId
@@ -707,8 +761,8 @@ class MultiAccountConnection:
         # Track fills for exposure.
         if exec_type in (ExecutionType.ORDER_FILLED, ExecutionType.ORDER_PARTIAL_FILL):
             order_id = payload.get("orderId")
-            if order_id and side:
-                self._execution.record_fill(order_id, symbol_id or 0, volume_lots, side)
+            if order_id and side and self._features.get("trading"):
+                self.execution.record_fill(order_id, symbol_id or 0, volume_lots, side)
                 # Risk fill tracking removed — use RiskGate at framework level
 
         # Update per-account state from execution event.
@@ -855,20 +909,26 @@ class MultiAccountSessionManager:
         transport_type: str = "tcp",
         risk_config: RiskConfig | None = None,
         tick_store: TickStore | None = None,
+        features: dict[str, bool] | None = None,
     ):
+        from ctrader_openapi.features import normalize_features
+
         self._client_id = client_id
         self._client_secret = client_secret
         self._transport_type = transport_type
         self._event_bus = event_bus or AsyncEventBus()
+        self._features = normalize_features(features)
 
         self._connections: dict[bool, MultiAccountConnection] = {
             False: MultiAccountConnection(
                 client_id, client_secret, False, self._event_bus, transport_type,
                 risk_config=risk_config, tick_store=tick_store,
+                features=self._features,
             ),
             True: MultiAccountConnection(
                 client_id, client_secret, True, self._event_bus, transport_type,
                 risk_config=risk_config, tick_store=tick_store,
+                features=self._features,
             ),
         }
 
