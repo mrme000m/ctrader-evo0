@@ -36,20 +36,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-server = [
-    "aiohttp>=3.8",
-]
-crypto = [
-    "cryptography>=41.0",
-]
+# Backward-compat aliases — these extras are now part of the base install or
+# covered by other extras. Kept empty so existing pip commands don't break.
+server = []
+crypto = []
+# Feature extras
 yaml = [
     "PyYAML>=6.0",
-]
-dev = [
-    "pytest>=7.0",
-    "pytest-asyncio>=0.21",
-    "mypy>=1.0",
-    "ruff>=0.1",
 ]
 indicators = [
     "numpy>=1.21",
@@ -63,14 +56,28 @@ appwrite = [
     "ctrader-openapi[auth]",
     "appwrite>=21.0.0",
 ]
+# Convenience bundle for the market-data analytics layer (indicators, SQL aggregates)
+market-data = [
+    "ctrader-openapi[indicators]",
+]
+# Install everything at once
+dev = [
+    "pytest>=7.0",
+    "pytest-asyncio>=0.21",
+    "mypy>=1.0",
+    "ruff>=0.1",
+]
+all = [
+    "ctrader-openapi[yaml,indicators,auth,appwrite,market-data]",
+]
 
 [project.scripts]
 ctrader-server = "ctrader_openapi.server.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/yourname/ctrader-openapi"
-Documentation = "https://github.com/yourname/ctrader-openapi#readme"
-Issues = "https://github.com/yourname/ctrader-openapi/issues"
+Homepage = "https://github.com/ctrader-openapi/ctrader-openapi"
+Documentation = "https://github.com/ctrader-openapi/ctrader-openapi#readme"
+Issues = "https://github.com/ctrader-openapi/ctrader-openapi/issues"
 
 [tool.setuptools.packages.find]
 include = ["ctrader_openapi*"]

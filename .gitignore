@@ -65,3 +65,5 @@ dmypy.json
 # AI agent workspaces
 .claude/
 .qwen/
+.mcp.json
+opencode.jsonc
