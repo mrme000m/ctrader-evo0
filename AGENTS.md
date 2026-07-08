@@ -3,11 +3,11 @@
 ## Quick commands
 
 ```bash
-# Install in editable mode with all dev + server deps
-pip install -e ".[dev,server]"
+# Install in editable mode with all dev deps
+pip install -e ".[dev]"
 
 # With auth layer (local mode — bcrypt + PyJWT + SQLite)
-pip install -e ".[dev,server,auth]"
+pip install -e ".[dev,auth]"
 
 # Unit tests only (no live server connection needed)
 pytest -m "not integration"

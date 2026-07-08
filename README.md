@@ -11,9 +11,9 @@ Install from GitHub and get a production-ready auth + trading + real-time data l
 ### 1. Install
 
 ```bash
-pip install git+https://github.com/yourname/ctrader-openapi.git
-# Or with the built-in server/dashboard extras:
-pip install "git+https://github.com/yourname/ctrader-openapi.git#egg=ctrader-openapi[server]"
+pip install git+https://github.com/mrme000m/ctrader-evo0.git
+# Or with all optional features (auth, indicators, analytics):
+pip install "git+https://github.com/mrme000m/ctrader-evo0.git#egg=ctrader-openapi[all]"
 ```
 
 ### 2. Configure
@@ -123,6 +123,14 @@ Once the server is running:
 | `/api/accounts-saved` | GET | List saved account metadata |
 | `/api/accounts/{id}` | DELETE | Remove an account |
 | `/api/data` | POST | Full snapshot (balance, positions, orders, deals) |
+| `/api/market-data/ticks` | GET | Historical ticks (JSON/CSV) |
+| `/api/market-data/bars` | GET | OHLCV bars (JSON/CSV) |
+| `/api/market-data/book` | GET | Order book snapshot |
+| `/api/market-data/price` | GET | Current price (live or stored) |
+| `/api/market-data/depth` | GET | Depth events |
+| `/api/market-data/indicators` | GET | Compute indicators (SMA, EMA, RSI, etc.) |
+| `/api/market-data/analysis` | GET | Spread & volatility analysis |
+| `/api/market-data/prune` | POST | Prune old market data |
 | `/ws/events` | WS | Real-time JSON event stream for ALL accounts |
 | `/health` | GET | Health check with connection + position + order counts |
 | `/metrics` | GET | Prometheus-compatible metrics |
@@ -186,6 +194,16 @@ Event types emitted:
 │  └────────────┘  └────────────┘  └────────────┘             │
 │         │                                              │      │
 │         └────────────────────┬─────────────────────────┘      │
+│                              ▼                                │
+│  ┌─────────────────────────────────────────────────────────┐  │
+│  │  Market Data Layer (SQLite + Real-time + Indicators)   │  │
+│  │  ┌────────────┐ ┌────────────┐ ┌────────────────────┐  │  │
+│  │  │  Store     │ │  Stream    │ │  Query Service     │  │  │
+│  │  │ (ticks,    │ │ (replay →  │ │ (REST / indicators)│  │  │
+│  │  │  bars,     │ │  live tail)│ │                    │  │  │
+│  │  │  depth)    │ │            │ │                    │  │  │
+│  │  └────────────┘ └────────────┘ └────────────────────┘  │  │
+│  └─────────────────────────────────────────────────────────┘  │
 │                              ▼                                │
 │                    demo.ctraderapi.com                        │
 │                    live.ctraderapi.com                        │
@@ -276,10 +294,10 @@ export CTRADER_TOKEN_STORE_PATH=tokens.json
 
 ### Encrypted JSON
 
-Requires `cryptography`:
+Requires `cryptography` (included in `[auth]`):
 
 ```bash
-pip install "ctrader-openapi[crypto]"
+pip install "ctrader-openapi[auth]"
 
 export CTRADER_TOKEN_STORE_TYPE=encrypted_json
 export CTRADER_TOKEN_ENCRYPTION_KEY="your_long_secret_phrase_here"
@@ -317,12 +335,12 @@ store = AccountStore(store=SqliteTokenStore("/opt/ctrader/tokens.db"))
 ## Development
 
 ```bash
-git clone https://github.com/yourname/ctrader-openapi.git
-cd ctrader-openapi
-pip install -e ".[dev,server]"
+git clone https://github.com/mrme000m/ctrader-evo0.git
+cd ctrader-evo0
+pip install -e ".[dev]"
 
 # Run tests
-pytest
+pytest -m "not integration"
 
 # Lint
 ruff check .
