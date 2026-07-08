@@ -54,6 +54,7 @@ class TickStore(ABC):
         from_timestamp_ms: int,
         to_timestamp_ms: int,
         limit: int = 10000,
+        offset: int = 0,
         account_id: int | None = None,
     ) -> list[DepthQuote]:
         """Return depth quotes for a symbol in the inclusive time range."""
@@ -66,6 +67,7 @@ class TickStore(ABC):
         from_timestamp_ms: int,
         to_timestamp_ms: int,
         limit: int = 10000,
+        offset: int = 0,
         account_id: int | None = None,
     ) -> list[SpotTick]:
         """Return ticks for a symbol in the inclusive time range."""
@@ -79,6 +81,7 @@ class TickStore(ABC):
         from_timestamp_ms: int,
         to_timestamp_ms: int,
         limit: int = 10000,
+        offset: int = 0,
         account_id: int | None = None,
     ) -> list[Bar]:
         """Return bars for a symbol and period in the inclusive time range."""
@@ -100,8 +103,8 @@ class TickStore(ABC):
             Delete rows with ``timestamp_ms <`` this value.
         table:
             If given, restrict deletion to this table (``ticks``, ``bars``,
-            ``depth_quotes``).  When ``None`` the default behaviour is
-            implementation-defined.
+            ``depth_events`` / ``depth_quotes`` depending on implementation).
+            When ``None`` the default behaviour is implementation-defined.
         max_delete:
             Soft limit on rows to delete in one call (``0`` = unlimited).
         """

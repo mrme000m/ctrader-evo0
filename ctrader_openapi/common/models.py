@@ -79,6 +79,7 @@ class DepthQuote:
     price: float
     size: float
     account_id: int = 0
+    timestamp_ms: int = 0
 
 
 @dataclass(slots=True)

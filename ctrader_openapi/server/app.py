@@ -12,6 +12,12 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 
 from ctrader_openapi.client.connection import MultiAccountSessionManager
+from ctrader_openapi.market_data import routes as md_routes
+from ctrader_openapi.market_data.indicators import IndicatorService
+from ctrader_openapi.market_data.query import DataQueryService
+from ctrader_openapi.market_data.retention import RetentionManager
+from ctrader_openapi.market_data.store import MarketDataStore
+from ctrader_openapi.market_data.stream import MarketDataStream
 from ctrader_openapi.server import accounts, gateway, rest
 from ctrader_openapi.server.config import ServerConfig
 from ctrader_openapi.server.webui import _static_path
@@ -129,16 +135,35 @@ def create_app(
 
     # Shared server state.
     store = accounts.AccountStore(path=server_cfg.token_store_path)
+    md_store = MarketDataStore("market_data.db")
     manager = MultiAccountSessionManager(
         client_id=cid,
         client_secret=csec,
         transport_type="tcp" if cfg is None else cfg.transport.type,
+        tick_store=md_store,
+    )
+    query_service = DataQueryService(
+        store=md_store,
+        live_ticks=manager.demo.market_data.live_ticks,
+        live_books={},
+        bus=manager.event_bus,
+    )
+    indicator_service = IndicatorService(md_store)
+    stream_service = MarketDataStream(md_store, manager.event_bus)
+    retention_manager = RetentionManager(
+        md_store,
+        policy={"ticks": 7 * 24 * 60 * 60 * 1000, "bars": 30 * 24 * 60 * 60 * 1000},
     )
     ws_gateway = gateway.EventGateway(manager, store)
     app["store"] = store
     app["manager"] = manager
     app["gateway"] = ws_gateway
     app["server_cfg"] = server_cfg
+    app["market_data_store"] = md_store
+    app["query_service"] = query_service
+    app["indicator_service"] = indicator_service
+    app["stream_service"] = stream_service
+    app["retention_manager"] = retention_manager
 
     # REST routes.
     app.router.add_get("/", rest.index)
@@ -166,6 +191,7 @@ def create_app(
     app.router.add_post("/api/deal-list", rest.api_deal_list)
     app.router.add_post("/api/order-list", rest.api_order_list)
     app.router.add_get("/ws/events", ws_gateway.handle)
+    md_routes.register_routes(app)
 
     # Background lifecycle.
     async def _start_background(_app: web.Application) -> None:
@@ -174,10 +200,14 @@ def create_app(
         store = _app["store"]
         import asyncio as _asyncio
         _asyncio.create_task(_warmup_connections(manager, store))
+        await retention_manager.start()
 
     async def _cleanup_background(_app: web.Application) -> None:
+        await retention_manager.stop()
         await ws_gateway.stop()
         await manager.disconnect_all()
+        md_store_obj: MarketDataStore = _app["market_data_store"]
+        await md_store_obj.close()
 
     app.on_startup.append(_start_background)
     app.on_cleanup.append(_cleanup_background)

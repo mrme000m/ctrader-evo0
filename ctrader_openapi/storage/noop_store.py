@@ -39,6 +39,7 @@ class NoOpTickStore(TickStore):
         from_timestamp_ms: int,
         to_timestamp_ms: int,
         limit: int = 10000,
+        offset: int = 0,
         account_id: int | None = None,
     ) -> list[DepthQuote]:
         return []
@@ -49,6 +50,7 @@ class NoOpTickStore(TickStore):
         from_timestamp_ms: int,
         to_timestamp_ms: int,
         limit: int = 10000,
+        offset: int = 0,
         account_id: int | None = None,
     ) -> list[SpotTick]:
         return []
@@ -60,6 +62,7 @@ class NoOpTickStore(TickStore):
         from_timestamp_ms: int,
         to_timestamp_ms: int,
         limit: int = 10000,
+        offset: int = 0,
         account_id: int | None = None,
     ) -> list[Bar]:
         return []

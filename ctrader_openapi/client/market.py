@@ -73,8 +73,6 @@ class MarketDataManager:
         self._subscribed_depth: dict[int, set[int]] = {}
         self._last_ticks: dict[int, SpotTick] = {}
         self._tick_store = tick_store or NoOpTickStore()
-        self._persist_tasks: set[asyncio.Task] = set()
-        self._max_persist_tasks = 100
 
         # Register protobuf event handlers unless the caller (e.g. a connection
         # orchestrator) wants to wire them itself to avoid duplicate dispatch.
@@ -193,6 +191,11 @@ class MarketDataManager:
         return info.lot_size if info and info.lot_size else 100_000
 
     # ── Subscriptions ──────────────────────────────────────────────────────────
+
+    @property
+    def live_ticks(self) -> dict[int, SpotTick]:
+        """Live tick cache, keyed by symbol_id.  Shared reference for consumers."""
+        return self._last_ticks
 
     def get_last_tick(self, symbol_id: int) -> SpotTick | None:
         return self._last_ticks.get(symbol_id)
@@ -456,7 +459,7 @@ class MarketDataManager:
             )
             self._last_ticks[symbol_id] = tick
             await self._emit(tick, account_id=account_id)
-            self._persist(tick)
+            await self._persist(tick)
 
         for tb in msg.trendbar:
             low = price_from_relative(tb.low, digits)
@@ -473,12 +476,13 @@ class MarketDataManager:
                 account_id=account_id,
             )
             await self._emit(bar, account_id=account_id)
-            self._persist(bar)
+            await self._persist(bar)
 
     async def _on_depth_event(self, msg: Any) -> None:
         symbol_id = msg.symbolId
         account_id = getattr(msg, "ctidTraderAccountId", 0)
         digits = self._digits(symbol_id)
+        event_ts = getattr(msg, "timestamp", 0)
         for quote in getattr(msg, "newQuotes", []):
             q = DepthQuote(
                 quote_id=getattr(quote, "quoteId", 0),
@@ -487,6 +491,7 @@ class MarketDataManager:
                 price=price_from_relative(getattr(quote, "price", 0), digits),
                 size=volume_from_api(getattr(quote, "size", 0)),
                 account_id=account_id,
+                timestamp_ms=event_ts,
             )
             await self._emit(q, account_id=account_id)
         # Broadcast the raw deletion list for stateful order-book managers.
@@ -518,28 +523,15 @@ class MarketDataManager:
         """No-op placeholder: subclasses/connection layer can override."""
         pass
 
-    def _persist(self, event: Any) -> None:
-        """Persist market-data events asynchronously using a bounded task pool."""
+    async def _persist(self, event: Any) -> None:
+        """Persist a market-data event directly to the tick store.
+
+        The store's write path appends to an in-memory buffer synchronously
+        and only dispatches to a background thread on flush thresholds, so
+        this await is cheap and does not stall the event loop.
+        """
         if isinstance(self._tick_store, NoOpTickStore):
             return
-
-        # Prune completed tasks before checking capacity.
-        done = {t for t in self._persist_tasks if t.done()}
-        self._persist_tasks.difference_update(done)
-
-        if len(self._persist_tasks) >= self._max_persist_tasks:
-            logger.warning(
-                "Tick persistence backlog (%d tasks); dropping %s",
-                len(self._persist_tasks),
-                type(event).__name__,
-            )
-            return
-
-        task: asyncio.Task[None] = asyncio.create_task(self._do_persist(event))
-        self._persist_tasks.add(task)
-        task.add_done_callback(self._persist_tasks.discard)
-
-    async def _do_persist(self, event: Any) -> None:
         try:
             if isinstance(event, SpotTick):
                 await self._tick_store.store_tick(event)
