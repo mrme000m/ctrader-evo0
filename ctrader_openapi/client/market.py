@@ -484,19 +484,39 @@ class MarketDataManager:
         digits = self._digits(symbol_id)
         event_ts = getattr(msg, "timestamp", 0)
         for quote in getattr(msg, "newQuotes", []):
-            q = DepthQuote(
-                quote_id=getattr(quote, "quoteId", 0),
-                symbol_id=symbol_id,
-                type="BID" if getattr(quote, "type", 0) == 0 else "ASK",
-                price=price_from_relative(getattr(quote, "price", 0), digits),
-                size=volume_from_api(getattr(quote, "size", 0)),
-                account_id=account_id,
-                timestamp_ms=event_ts,
-            )
-            await self._emit(q, account_id=account_id)
+            quote_id = getattr(quote, "id", 0)
+            size = volume_from_api(getattr(quote, "size", 0))
+            # ProtoOADepthQuote has bid and ask fields (mutually exclusive)
+            bid_raw = getattr(quote, "bid", 0)
+            ask_raw = getattr(quote, "ask", 0)
+            if bid_raw != 0:
+                q = DepthQuote(
+                    quote_id=quote_id,
+                    symbol_id=symbol_id,
+                    type="BID",
+                    price=price_from_relative(bid_raw, digits),
+                    size=size,
+                    account_id=account_id,
+                    timestamp_ms=event_ts,
+                )
+                await self._emit(q, account_id=account_id)
+            if ask_raw != 0:
+                q = DepthQuote(
+                    quote_id=quote_id,
+                    symbol_id=symbol_id,
+                    type="ASK",
+                    price=price_from_relative(ask_raw, digits),
+                    size=size,
+                    account_id=account_id,
+                    timestamp_ms=event_ts,
+                )
+                await self._emit(q, account_id=account_id)
         # Broadcast the raw deletion list for stateful order-book managers.
         for deleted_id in getattr(msg, "deletedQuotes", []):
-            await self._emit({"type": "DEPTH_DELETE", "symbol_id": symbol_id, "quote_id": deleted_id, "account_id": account_id}, account_id=account_id)
+            await self._emit(
+                {"type": "DEPTH_DELETE", "symbol_id": symbol_id, "quote_id": deleted_id, "account_id": account_id},
+                account_id=account_id,
+            )
 
     async def _on_symbol_changed(self, msg: Any) -> None:
         # symbolId is a RepeatedField<int64> in ProtoOASymbolChangedEvent.

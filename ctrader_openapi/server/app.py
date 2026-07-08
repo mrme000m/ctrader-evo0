@@ -6,10 +6,14 @@ and static dashboard together.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from aiohttp import web
+
+logger = logging.getLogger(__name__)
 
 from ctrader_openapi.client.connection import MultiAccountSessionManager
 from ctrader_openapi.market_data import routes as md_routes
@@ -20,6 +24,15 @@ from ctrader_openapi.market_data.store import MarketDataStore
 from ctrader_openapi.market_data.stream import MarketDataStream
 from ctrader_openapi.server import accounts, gateway, rest
 from ctrader_openapi.server.config import ServerConfig
+from ctrader_openapi.server.setup_monitor import (
+    BusAction,
+    CallbackAction,
+    SetupConfig,
+    SetupCondition,
+    SetupFiredEvent,
+    SetupMonitor,
+    WebhookAction,
+)
 from ctrader_openapi.server.webui import _static_path
 
 if TYPE_CHECKING:
@@ -155,6 +168,15 @@ def create_app(
         policy={"ticks": 7 * 24 * 60 * 60 * 1000, "bars": 30 * 24 * 60 * 60 * 1000},
     )
     ws_gateway = gateway.EventGateway(manager, store)
+
+    # ── Setup Monitor (continuous market-scan engine) ───────────────────────
+    setup_monitor = SetupMonitor(
+        store=md_store,
+        indicator_service=indicator_service,
+        bus=manager.event_bus,
+        default_scan_interval=5.0,
+    )
+    app["setup_monitor"] = setup_monitor
     app["store"] = store
     app["manager"] = manager
     app["gateway"] = ws_gateway
@@ -193,6 +215,9 @@ def create_app(
     app.router.add_get("/ws/events", ws_gateway.handle)
     md_routes.register_routes(app)
 
+    # Setup monitor REST routes.
+    _register_setup_routes(app)
+
     # Background lifecycle.
     async def _start_background(_app: web.Application) -> None:
         await ws_gateway.start()
@@ -201,8 +226,13 @@ def create_app(
         import asyncio as _asyncio
         _asyncio.create_task(_warmup_connections(manager, store))
         await retention_manager.start()
+        # Start setup monitor after warm-up.
+        monitor: SetupMonitor = _app["setup_monitor"]
+        _asyncio.create_task(_delayed_monitor_start(monitor, delay=15.0))
 
     async def _cleanup_background(_app: web.Application) -> None:
+        monitor: SetupMonitor = _app["setup_monitor"]
+        await monitor.stop()
         await retention_manager.stop()
         await ws_gateway.stop()
         await manager.disconnect_all()
@@ -213,3 +243,118 @@ def create_app(
     app.on_cleanup.append(_cleanup_background)
 
     return app
+
+
+# ── Setup monitor REST helpers ───────────────────────────────────────────────
+
+async def _delayed_monitor_start(monitor: SetupMonitor, delay: float) -> None:
+    """Give connections time to warm up before the monitor starts scanning."""
+    await asyncio.sleep(delay)
+    await monitor.start()
+
+
+def _register_setup_routes(app: web.Application) -> None:
+    """Add CRUD routes for the setup monitor."""
+
+    async def _monitor(request: web.Request) -> SetupMonitor:
+        return request.app["setup_monitor"]
+
+    async def api_setups_list(request: web.Request) -> web.Response:
+        monitor = await _monitor(request)
+        return web.json_response(monitor.summary())
+
+    async def api_setups_get(request: web.Request) -> web.Response:
+        monitor = await _monitor(request)
+        name = request.match_info["name"]
+        setup = monitor.get(name)
+        if not setup:
+            raise web.HTTPNotFound(text=f"Setup {name} not found")
+        return web.json_response({
+            "name": setup.name,
+            "symbol_id": setup.symbol_id,
+            "account_id": setup.account_id,
+            "is_live": setup.is_live,
+            "enabled": setup.enabled,
+            "cooldown_seconds": setup.cooldown_seconds,
+            "scan_interval": setup.scan_interval,
+            "conditions": [c.describe() for c in setup.conditions],
+            "action_count": len(setup.actions),
+        })
+
+    async def api_setups_create(request: web.Request) -> web.Response:
+        monitor = await _monitor(request)
+        body = await request.json()
+        name = body.get("name")
+        if not name:
+            raise web.HTTPBadRequest(text="Missing 'name'")
+        if monitor.get(name):
+            raise web.HTTPConflict(text=f"Setup {name} already exists")
+
+        conditions = []
+        for c in body.get("conditions", []):
+            conditions.append(SetupCondition(
+                indicator=c["indicator"],
+                params=c.get("params", {}),
+                op=c.get("op", ">"),
+                threshold=c.get("threshold", 0.0),
+                rel=c.get("rel"),
+                timeframe=c.get("timeframe", "M1"),
+            ))
+
+        actions = []
+        for a in body.get("actions", []):
+            atype = a.get("type")
+            if atype == "webhook":
+                actions.append(WebhookAction(
+                    url=a["url"],
+                    headers=a.get("headers"),
+                    timeout=a.get("timeout", 10.0),
+                ))
+            elif atype == "bus":
+                actions.append(BusAction(
+                    event_type=a.get("event_type", "SETUP"),
+                    bus=monitor.bus,
+                ))
+            elif atype == "callback":
+                logger.warning("Callback actions cannot be created via REST")
+            else:
+                raise web.HTTPBadRequest(text=f"Unknown action type: {atype}")
+
+        setup = SetupConfig(
+            name=name,
+            symbol_id=int(body["symbol_id"]),
+            account_id=int(body.get("account_id", 0)),
+            is_live=bool(body.get("is_live", False)),
+            conditions=conditions,
+            actions=actions,
+            cooldown_seconds=float(body.get("cooldown_seconds", 300)),
+            scan_interval=float(body.get("scan_interval", 5.0)),
+            enabled=bool(body.get("enabled", True)),
+            min_bars_required=int(body.get("min_bars_required", 30)),
+        )
+        monitor.register(setup)
+        return web.json_response({"created": name, "conditions": [c.describe() for c in conditions]})
+
+    async def api_setups_delete(request: web.Request) -> web.Response:
+        monitor = await _monitor(request)
+        name = request.match_info["name"]
+        removed = monitor.unregister(name)
+        if not removed:
+            raise web.HTTPNotFound(text=f"Setup {name} not found")
+        return web.json_response({"deleted": name})
+
+    async def api_setups_toggle(request: web.Request) -> web.Response:
+        monitor = await _monitor(request)
+        name = request.match_info["name"]
+        setup = monitor.get(name)
+        if not setup:
+            raise web.HTTPNotFound(text=f"Setup {name} not found")
+        body = await request.json()
+        setup.enabled = bool(body.get("enabled", not setup.enabled))
+        return web.json_response({"name": name, "enabled": setup.enabled})
+
+    app.router.add_get("/api/setups", api_setups_list)
+    app.router.add_get("/api/setups/{name}", api_setups_get)
+    app.router.add_post("/api/setups", api_setups_create)
+    app.router.add_delete("/api/setups/{name}", api_setups_delete)
+    app.router.add_post("/api/setups/{name}/toggle", api_setups_toggle)
