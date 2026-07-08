@@ -10,7 +10,7 @@
 | Item | Finding |
 |------|---------|
 | Package | `appwrite` (PyPI) |
-| Latest version | `16.0.0` |
+| Latest version | `21.0.0` |
 | Python requirement | `>=3.9` |
 | Compatible server | Appwrite Cloud (1.9.x) or self-hosted `>=1.6.x` |
 | Install | `pip install appwrite` or `uv add appwrite` |
@@ -19,11 +19,12 @@
 
 ```python
 from appwrite.client import Client
+from appwrite.query import Query
 from appwrite.services.tables_db import TablesDB     # NOT the old "Databases"
 from appwrite.services.account import Account
+from appwrite.services.users import Users
 from appwrite.permission import Permission
 from appwrite.role import Role
-from appwrite.id import ID
 ```
 
 ### Initialization
@@ -44,19 +45,28 @@ client.set_jwt("<USER_JWT>")       # user-scoped (per-request)
 There is **no** `account.get_user(jwt)` or local JWT validation in the Python SDK. The Appwrite pattern is:
 
 1. Client signs in with Appwrite → gets session
-2. Client calls `account.create_jwt()` while authenticated → gets JWT string
-3. Client sends JWT to backend in `Authorization: Bearer <jwt>` header
+2. Server calls `users.create_jwt(user_id)` while authenticated with API key → gets JWT string
+3. Client receives JWT and uses it in `Authorization: Bearer <jwt>` header
 4. Backend creates a **fresh** `Client().set_jwt(jwt)` for that request
 5. Backend makes an Appwrite API call (e.g., `account.get()`) with that client
 6. If the call succeeds, the JWT is valid and the response contains user identity
 
-**JWT lifetime:** 15 minutes (or until session deleted).
+**JWT lifetime:** 15 minutes (configurable via `duration` param).
 
 ### Code pattern for server-side validation
 
 ```python
 from appwrite.client import Client
 from appwrite.services.account import Account
+from appwrite.services.users import Users
+
+def login_and_get_jwt(client, email, password):
+    account = Account(client)
+    session = account.create_email_password_session(email=email, password=password)
+    user_id = session.model_dump()["userid"]
+    users = Users(client)
+    jwt = users.create_jwt(user_id=user_id)
+    return jwt.model_dump()["jwt"]
 
 def validate_jwt(jwt: str, endpoint: str, project_id: str) -> str | None:
     client = Client()
@@ -65,7 +75,7 @@ def validate_jwt(jwt: str, endpoint: str, project_id: str) -> str | None:
     client.set_jwt(jwt)
     try:
         user = Account(client).get()  # succeeds → JWT valid, user is authenticated
-        return user["$id"]
+        return user.model_dump()["id"]  # v21+ uses "id" not "$id"
     except Exception:
         return None
 ```

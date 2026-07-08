@@ -61,7 +61,7 @@ auth = [
 ]
 appwrite = [
     "ctrader-openapi[auth]",
-    "appwrite>=16.0.0",
+    "appwrite>=21.0.0",
 ]
 
 [project.scripts]
